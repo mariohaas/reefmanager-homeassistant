@@ -1,7 +1,7 @@
 {
   "domain": "reefmanager",
   "name": "ReefManager",
-  "version": "0.4.0-beta.1",
+  "version": "0.4.0-beta.2",
   "config_flow": true,
   "documentation": "https://github.com/mariohaas/reefmanager-homeassistant",
   "iot_class": "local_polling",
@@ -10,5 +10,9 @@
   "codeowners": [
     "@mariohaas"
   ],
-  "issue_tracker": "https://github.com/mariohaas/reefmanager-homeassistant/issues"
+  "issue_tracker": "https://github.com/mariohaas/reefmanager-homeassistant/issues",
+  "after_dependencies": [
+    "http",
+    "lovelace"
+  ]
 }

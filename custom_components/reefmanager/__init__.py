@@ -2,11 +2,25 @@
 # Required Notice: Copyright 2026 mariohaas (https://github.com/mariohaas/reefmanager-homeassistant)
 # https://polyformproject.org/licenses/noncommercial/1.0.0
 """ReefManager: purely local and read-only."""
+import logging
+
 from homeassistant.const import Platform
 
 from .coordinator import ReefCoordinator
 
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
+
+
+async def async_setup(hass, config):
+    """Expose the optional card without blocking sensor setup on UI errors."""
+    if "http" in hass.config.components:
+        try:
+            from .dashboard import async_setup_card
+
+            await async_setup_card(hass)
+        except Exception:
+            logging.getLogger(__name__).exception("Could not register ReefManager dashboard card")
+    return True
 
 
 async def async_setup_entry(hass, entry):

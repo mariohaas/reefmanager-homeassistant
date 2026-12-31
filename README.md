@@ -4,7 +4,7 @@
 
 Inoffizielle, lokale und ausschließlich lesende Home-Assistant-Integration für ReefManager-Meerwasseraquarien. Mit optionaler Dashboard-Karte für pH, Temperatur und alle Dosierkanister.
 
-> **Beta (0.4.0-beta.1):** Die API und der private Vorläufer wurden mit ReefManager-Firmware `4.3.8s_BLE` und Home Assistant `2026.12.4` erprobt. Die verallgemeinerte öffentliche Fassung ist offline getestet, aber noch nicht an weiteren Geräten oder in einer separaten Home-Assistant-Testinstanz praktisch geprüft. Andere Firmwareversionen sind nicht bestätigt.
+> **Beta (0.4.0-beta.2):** Die API und der private Vorläufer wurden mit ReefManager-Firmware `4.3.8s_BLE` und Home Assistant `2026.12.4` erprobt. Die verallgemeinerte öffentliche Fassung ist offline getestet, aber noch nicht an weiteren Geräten oder in einer separaten Home-Assistant-Testinstanz praktisch geprüft. Andere Firmwareversionen sind nicht bestätigt.
 
 ## Funktionen
 
@@ -39,7 +39,7 @@ Das Repository ist für die HACS-Integrationsstruktur vorbereitet. HACS → Men�
 - Repository: `https://github.com/mariohaas/reefmanager-homeassistant`
 - Kategorie: **Integration**
 
-Herunterladen, neu starten und wie oben einrichten. Eine Aufnahme in den offiziellen HACS-Katalog oder ein erfolgreicher HACS-Installationstest wird derzeit nicht behauptet. Die unten beschriebene Dashboard-Karte wird separat installiert.
+Herunterladen, neu starten und wie oben einrichten. Eine Aufnahme in den offiziellen HACS-Katalog oder ein erfolgreicher HACS-Installationstest wird derzeit nicht behauptet. Ab Beta 2 ist die Dashboard-Karte im Integrationsordner enthalten. Nach einem Update Home Assistant neu starten und das Dashboard neu laden.
 
 **Bestehende private Testversionen:** Die öffentliche Beta ist für Neuinstallationen vorgesehen. Nicht über bestehende angepasste Integrationen kopieren. Eine Migration des dort gespeicherten Verbrauchszählers und eine Port-Neukonfiguration ohne Neueinrichtung sind noch nicht implementiert.
 
@@ -47,8 +47,10 @@ Herunterladen, neu starten und wie oben einrichten. Eine Aufnahme in den offizie
 
 Keine einzelne Entität muss in einer normalen Einzelgeräte-Installation manuell zugewiesen werden.
 
-1. `www/reefmanager-overview-card.js` aus diesem Repository nach `/config/www/reefmanager-overview-card.js` kopieren. Bei neu angelegtem `www`-Ordner ggf. HA neu starten.
-2. Als Dashboard-Ressource hinzufügen: `/local/reefmanager-overview-card.js?v=0.4.0-beta.1`, Typ **JavaScript-Modul** (Einstellungen → Dashboards → Ressourcen; ggf. erweiterten Modus aktivieren).
+**Bestehende Installation:** Beim Start aktualisiert ReefManager den einzelnen, über die Oberfläche verwalteten Moduleintrag für die unveränderten Originaldateien 1.0.0 und 1.0.1 unter `/local/reefmanager-overview-card.js`. Die lokale Datei bleibt erhalten. Bei späteren Änderungen der mitgelieferten Karte erneuert sich der Versionsparameter automatisch. Eigene lokale Dateien, doppelte Einträge und YAML-Ressourcen werden nicht umgestellt.
+
+1. Bei Neuinstallation einmalig die Ressource `/reefmanager/reefmanager-overview-card.js` als **JavaScript-Modul** unter Einstellungen → Dashboards → Ressourcen hinzufügen. Bei YAML oder manueller Migration die alte URL durch diese Adresse ersetzen, nicht beide parallel laden.
+2. Dashboard neu laden. Falls die Karte schon vorhanden ist, entfällt der nächste Schritt.
 3. Eine manuelle Karte hinzufügen:
 
 ```yaml
@@ -123,7 +125,7 @@ Das beobachtete Geräteprotokoll nutzt 8-Byte-Datensätze (Little Endian: Unix-Z
 ```sh
 python -m pip install aiohttp
 python -m unittest discover -s tests -v
-node --check www/reefmanager-overview-card.js
+node --check custom_components/reefmanager/reefmanager-overview-card.js
 ```
 
 Offline-Tests verwenden ausschließlich synthetische Beispiele. Bitte bei Fehlern Home-Assistant-Version, ReefManager-Firmware, betroffenen Endpunkt und anonymisierte strukturierte Antwort angeben. Keine IP-Adresse, Gerätekennungen, PINs, Zugangsdaten oder privaten Messhistorien veröffentlichen.

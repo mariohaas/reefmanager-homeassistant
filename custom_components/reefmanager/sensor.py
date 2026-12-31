@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Required Notice: Copyright 2026 mariohaas (https://github.com/mariohaas/reefmanager-homeassistant)
+# https://polyformproject.org/licenses/noncommercial/1.0.0
+"""Read-only measurements, vessel levels, and observed KH consumption."""
+from datetime import datetime, timezone
+
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.const import PERCENTAGE, UnitOfTemperature, UnitOfVolume
+from homeassistant.core import callback
+
+from .entity import ReefEntity
+from .extra_entities import container_fields, extra_sensors
+
+def iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat() if ts is not None else None
+
+
+async def async_setup_entry(hass, entry, async_add_entities):
+    coordinator = entry.runtime_data
+    added = set()
+
+    @callback
+    def add_new_ports():
+        entities = []
+        for port, name in coordinator.known_ports.items():
+            if port not in added:
+                label = name
+                entities.append(ContainerSensor(coordinator, port, label))
+                entities.extend(container_fields(coordinator, port, label))
+                added.add(port)
+        if entities:
+            async_add_entities(entities)
+
+    entities = [
+        ValueSensor(coordinator, "ph", "pH"),
+        ValueSensor(coordinator, "temperatur", "Temperatur"),
+    ]
+    if coordinator.kh_port is not None:
+        entities += [
+            ValueSensor(coordinator, "kh_fuellstand", "KH-Füllstand"),
+            ValueSensor(coordinator, "kh_dosierung_gesamt", "KH-Verbrauch gesamt"),
+            ValueSensor(coordinator, "kh_dosierung_heute", "KH-Verbrauch heute"),
+            ValueSensor(coordinator, "kh_dosierung_24h", "KH-Verbrauch 24h"),
+        ]
+    async_add_entities(entities)
+    async_add_entities(extra_sensors(coordinator))
+    add_new_ports()
+    entry.async_on_unload(coordinator.async_add_listener(add_new_ports))
+
+
+class ContainerSensor(ReefEntity, SensorEntity):
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 1
+    _attr_icon = "mdi:cup-water"
+
+    def __init__(self, coordinator, port, name):
+        # Unique ID is tied to port even if the device's label changes later.
+        super().__init__(coordinator, f"container_{port}", name)
+        self._attr_suggested_object_id = f"kanister_{port}"
+        self.port = port
+
+    @property
+    def _item(self):
+        return (self.coordinator.data.get("containers") or {}).get(self.port)
+
+    @property
+    def available(self):
+        item = self._item
+        return super().available and item is not None and item["current"] is not None
+
+    @property
+    def native_value(self):
+        item = self._item
+        if item is None or item["current"] is None:
+            return None
+        return round(100 * item["current"] / item["max"], 1)
+
+    @property
+    def extra_state_attributes(self):
+        item = self._item
+        if item is None:
+            return {"port": self.port, "container": True}
+        return {"port": self.port, "container": True, "name": item["name"],
+                "current_ml": item["current"], "max_ml": item["max"],
+                "configured_daily_ml": item["daily_dose"], "days_left": item["days_left"],
+                "alarm_enabled": item["alarm_en"], "alarm_threshold": item["alarm_th"]}
+
+
+class ValueSensor(ReefEntity, SensorEntity):
+    def __init__(self, coordinator, key, name):
+        super().__init__(coordinator, key, name)
+        self.key = key
+        if key == "temperatur":
+            self._attr_device_class = SensorDeviceClass.TEMPERATURE
+            self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_suggested_display_precision = 2
+        elif key == "ph":
+            self._attr_icon = "mdi:ph"
+            self._attr_suggested_display_precision = 3
+            if key == "ph":
+                self._attr_state_class = SensorStateClass.MEASUREMENT
+        else:
+            self._attr_native_unit_of_measurement = UnitOfVolume.MILLILITERS
+            self._attr_suggested_display_precision = 2
+            self._attr_icon = "mdi:water"
+            if key == "kh_dosierung_gesamt":
+                self._attr_state_class = SensorStateClass.TOTAL_INCREASING
+            elif key == "kh_fuellstand":
+                self._attr_state_class = SensorStateClass.MEASUREMENT
+
+    @property
+    def native_value(self):
+        data = self.coordinator.data
+        if self.key == "ph":
+            return data["ph"]["ph"] if data["ph"] else None
+        if self.key == "temperatur":
+            return data["temperature"]["currentTemp"] if data["temperature"] else None
+        if self.key == "kh_fuellstand":
+            item = (data["containers"] or {}).get(self.coordinator.kh_port)
+            return item["current"] if item else None
+        if self.key == "kh_dosierung_gesamt":
+            return data["total"]
+        return data["today" if self.key == "kh_dosierung_heute" else "rolling"]["value"]
+
+    @property
+    def available(self):
+        if not super().available:
+            return False
+        if self.key in ("kh_dosierung_heute", "kh_dosierung_24h", "kh_dosierung_gesamt"):
+            return True  # unknown means incomplete period, not 0; total = recorded lower bound
+        return self.native_value is not None
+
+    @property
+    def extra_state_attributes(self):
+        data = self.coordinator.data
+        if self.key == "ph":
+            ph = data["ph"]
+            return {"stable": ph["stable"], "voltage": ph["voltage"],
+                    "rawADC": ph["rawADC"], "success": ph["success"]} if ph else {}
+        if self.key == "temperatur":
+            temp = data["temperature"]
+            if temp:
+                return {**(temp["control"] or {}), "controls": temp["controls"],
+                        "sensors": temp["sensors"], "sensor_count": temp["sensor_count"]}
+            return {}
+        if self.key in ("kh_dosierung_heute", "kh_dosierung_24h"):
+            period = data["today" if self.key == "kh_dosierung_heute" else "rolling"]
+            return {"complete": period["complete"], "observed_ml": period["observed_ml"], "coverage_since": iso(period["coverage_since"])}
+        if self.key == "kh_dosierung_gesamt":
+            event = data["last_dose"]
+            return {"description": "Erfasster Verbrauch seit Installation; keine Schätzung bei Datenlücken",
+                    "last_dose_ml": event["ml"] if event else None,
+                    "last_dose_at": iso(event["ts"]) if event else None}
+        if self.key == "kh_fuellstand":
+            item = (data["containers"] or {}).get(self.coordinator.kh_port)
+            return {"port": self.coordinator.kh_port, "max_ml": item["max"], "configured_daily_ml": item["daily_dose"]} if item else {"port": self.coordinator.kh_port}
+        return {}

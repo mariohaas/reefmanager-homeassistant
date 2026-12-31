@@ -1,0 +1,18 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect ReefManager",
+        "description": "Enter the local IPv4 address. This integration uses read-only HTTP requests.",
+        "data": {"host": "IP address"}
+      },
+      "ports": {
+        "title": "Select aquarium ports",
+        "description": "Select the KH solution container for optional consumption tracking and the temperature control to display. Select — if not used. All containers are imported automatically.",
+        "data": {"kh_port": "KH container (optional)", "temperature_port": "Temperature control (optional)"}
+      }
+    },
+    "error": {"invalid_host": "Enter a private local IPv4 address.", "cannot_connect": "No supported measurement or container endpoint returned valid data."},
+    "abort": {"already_configured": "This ReefManager is already configured."}
+  }
+}

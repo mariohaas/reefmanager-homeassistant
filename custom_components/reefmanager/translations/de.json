@@ -1,0 +1,18 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "ReefManager verbinden",
+        "description": "Gib die lokale IPv4-Adresse ein. Die Integration verwendet ausschließlich lesende HTTP-Abfragen.",
+        "data": {"host": "IP-Adresse"}
+      },
+      "ports": {
+        "title": "Aquarienports auswählen",
+        "description": "Wähle den KH-Kanister für die optionale Verbrauchserfassung und die Temperaturregelung für die Anzeige. Wähle — wenn nicht vorhanden. Alle Kanister werden automatisch importiert.",
+        "data": {"kh_port": "KH-Kanister (optional)", "temperature_port": "Temperaturregelung (optional)"}
+      }
+    },
+    "error": {"invalid_host": "Gib eine private lokale IPv4-Adresse ein.", "cannot_connect": "Keine unterstützte Messwert- oder Kanisterabfrage lieferte gültige Daten."},
+    "abort": {"already_configured": "Dieser ReefManager ist bereits eingerichtet."}
+  }
+}

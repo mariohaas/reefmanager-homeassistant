@@ -1,2 +1,141 @@
-# reefmanager-homeassistant
-Unofficial read-only local Home Assistant integration and dashboard for ReefManager aquariums.
+# ReefManager für Home Assistant
+
+[![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue)](LICENSE)
+
+Inoffizielle, lokale und ausschließlich lesende Home-Assistant-Integration für ReefManager-Meerwasseraquarien. Mit optionaler Dashboard-Karte für pH, Temperatur und alle Dosierkanister.
+
+> **Beta (0.4.0-beta.1):** Die API und der private Vorläufer wurden mit ReefManager-Firmware `4.3.8s_BLE` und Home Assistant `2026.12.4` erprobt. Die verallgemeinerte öffentliche Fassung ist offline getestet, aber noch nicht an weiteren Geräten oder in einer separaten Home-Assistant-Testinstanz praktisch geprüft. Andere Firmwareversionen sind nicht bestätigt.
+
+## Funktionen
+
+- Lokale Abfragen im Minutentakt, kein Cloud-Dienst, kein zusätzlicher Account.
+- Alle von der API gelieferten Verbrauchsbehälter automatisch als Sensoren: Füllstand (%), Restmenge (mL), Kapazität (mL), geplante Tagesdosierung (mL/d), Restlaufzeit (d), Alarmkonfiguration.
+- pH-Messwert, Sondenspannung, ADC-Rohwert, Stabilität.
+- Wassertemperatur einer ausgewählten Temperaturregelung inkl. Sollwert, Heizung, Lüfter und Alarmstatus, soweit vom Gerät bereitgestellt.
+- pH- und Temperaturhistorie direkt aus dem Geräteprotokoll. Diagnoseentitäten und letzter protokollierter Messzeitpunkt.
+- Optionaler, aus dem ausgewählten KH-Kanister abgeleiteter Verbrauch: seit Installation, heute, rollierende 24 Stunden.
+- Geräte- und Netzwerkstatus, WLAN-Signalstärke, Firmware, ausgewählte UI-Diagnosefelder.
+- Alle Entitäten unter einem Home-Assistant-Gerät. Einzelne Entitäten können in HA deaktiviert werden.
+
+**Keine Steuerung:** Die Integration ändert weder Dosierprogramme noch Sollwerte, Gerätekonfiguration oder Firmware. Es gibt keine Schalter, Schreibbefehle oder Dosieraktionen.
+
+## Installation
+
+### Manuell (Beta)
+
+1. Dieses Repository als ZIP herunterladen und entpacken.
+2. Den Ordner `custom_components/reefmanager` vollständig in das Home-Assistant-Konfigurationsverzeichnis kopieren, sodass `/config/custom_components/reefmanager/manifest.json` existiert.
+3. Home-Assistant-Konfiguration prüfen (z. B. `ha core check` auf HA OS) und Home Assistant neu starten.
+4. **Einstellungen → Geräte & Dienste → Integration hinzufügen → ReefManager**.
+5. Die lokale IPv4-Adresse des Geräts eingeben. Die Integration liest die verfügbaren API-Antworten.
+6. Den KH-Kanister für die Verbrauchserfassung und die Temperaturregelung für die Anzeige auswählen. Bei Nichtverwendung `—` wählen. Alle Kanister werden unabhängig davon importiert.
+
+Die Adresse und Portnummern werden nicht vorgegeben. Die IP muss privat und für Home Assistant erreichbar sein. Eine eindeutige Bezeichnung „KH“ und eine einzelne Temperaturregelung werden in der Auswahl vorgeschlagen; bitte selbst kontrollieren.
+
+### HACS (optional, benutzerdefiniertes Repository)
+
+Das Repository ist für die HACS-Integrationsstruktur vorbereitet. HACS → Menü → Benutzerdefinierte Repositories:
+
+- Repository: `https://github.com/mariohaas/reefmanager-homeassistant`
+- Kategorie: **Integration**
+
+Herunterladen, neu starten und wie oben einrichten. Eine Aufnahme in den offiziellen HACS-Katalog oder ein erfolgreicher HACS-Installationstest wird derzeit nicht behauptet. Die unten beschriebene Dashboard-Karte wird separat installiert.
+
+**Bestehende private Testversionen:** Die öffentliche Beta ist für Neuinstallationen vorgesehen. Nicht über bestehende angepasste Integrationen kopieren. Eine Migration des dort gespeicherten Verbrauchszählers und eine Port-Neukonfiguration ohne Neueinrichtung sind noch nicht implementiert.
+
+## Dashboard-Karte
+
+Keine einzelne Entität muss in einer normalen Einzelgeräte-Installation manuell zugewiesen werden.
+
+1. `www/reefmanager-overview-card.js` aus diesem Repository nach `/config/www/reefmanager-overview-card.js` kopieren. Bei neu angelegtem `www`-Ordner ggf. HA neu starten.
+2. Als Dashboard-Ressource hinzufügen: `/local/reefmanager-overview-card.js?v=0.4.0-beta.1`, Typ **JavaScript-Modul** (Einstellungen → Dashboards → Ressourcen; ggf. erweiterten Modus aktivieren).
+3. Eine manuelle Karte hinzufügen:
+
+```yaml
+type: custom:reefmanager-overview-card
+title: ReefManager
+history_hours: 24
+warn_below: 40
+critical_below: 15
+show_averages: true
+show_days: true
+```
+
+Die Karte erkennt Kanister anhand ihrer Entitätsattribute, zeigt den Füllstand als farbigen Ring, Restmenge in mL und die vom Gerät gemeldete Restlaufzeit. Warnfarben sind reine Anzeige und keine Dosierregeln. Anklicken öffnet die HA-Entitätsdetails.
+
+Die Verlaufsentitäten für pH und Temperatur müssen aktiviert sein. Die Karte liest ihre `samples`-Attribute, keine zusätzlichen ReefManager-API-Anfragen. Bei mehreren ReefManagern pro HA muss pro Karte `device_id` mit der ID des gewünschten HA-Geräts angegeben werden. Die Karte zeigt derzeit deutsche Beschriftungen.
+
+## Sensorwerte richtig interpretieren
+
+Unter Einstellungen → Geräte & Dienste → ReefManager findest du die tatsächlich erzeugten Entitäts-IDs. Sie hängen von Gerätename, Port und HA-Entitätsregistrierung ab; Namen können in HA angepasst werden.
+
+| Sensor / Attribut | Bedeutung |
+|---|---|
+| pH | Aktuelle gültige API-Antwort, kein garantierter geräteinterner Zeitstempel |
+| Temperatur | `currentTemp` des ausgewählten Temperaturreglers in °C |
+| Kanister (%, `container: true`) | Rechnerischer Füllstand: `current / max × 100` |
+| `current_ml` / `max_ml` | Restmenge / Kapazität laut ReefManager |
+| `configured_daily_ml` | **Soll**, geplante Tagesdosierung; kein Nachweis einer Ausführung |
+| `days_left` | Restlaufzeit laut ReefManager, keine eigene Prognose |
+| KH-Verbrauch gesamt | Summe beobachteter Abnahmen des ausgewählten KH-Kanisters |
+| KH-Verbrauch heute / 24h | Summe für lokalen Kalendertag bzw. letzte 86.400 Sekunden; unbekannt bei unvollständiger Erfassung |
+| `observed_ml` | Bei unvollständigem Zeitraum trotzdem beobachtete Abnahmen, kein vollständiger Verbrauch |
+| Letzter Protokollzeitpunkt | Zeitstempel aus dem binären Gerätehistorienformat |
+| Verfügbarkeit | Mindestens eine direkte HTTP-Antwort mit Status 200; einzelne Felder können trotzdem ungültig sein |
+| Alarmgrenze / Alarmstatus (API) | Gerätefeld; nicht unabhängig verifizierte Codes oder Einheiten werden nicht umgedeutet |
+
+### KH-Verbrauch: Grenzen
+
+Die bestätigte Schnittstelle bietet keinen verifizierten Dosierereignis-Log und keinen physischen Durchflussmesswert. Deshalb ist die Verbrauchserfassung eine **Ableitung aus gemeldeten Restmengen**, keine bestätigte Dosiermenge.
+
+- Sinkt der gemeldete Füllstand zwischen gültigen Abfragen, wird die Differenz addiert. Bleibt er gleich, wird nichts addiert.
+- Steigt der Füllstand (Nachfüllen), zählt das nicht als negative Dosierung.
+- Manuelle Abwärtskorrekturen am Füllstand können als Verbrauch erscheinen. Wird zwischen zwei Abfragen gleichzeitig nachgefüllt und dosiert, ist die Dosierung nicht eindeutig rekonstruierbar.
+- Dosierung während Verbindungsunterbrechung, Neustart oder Erfassungslücke wird nicht geschätzt.
+- Bei ungültigem Füllstand oder Kapazitätswechsel beginnt ein neuer gültiger Beobachtungsabschnitt.
+- Tages- und 24-h-Summen sind erst bei durchgängiger Erfassung verfügbar; ein beobachteter Teilwert wird als Attribut angeboten.
+- Die Zuordnung zum Tag erfolgt nach dem Zeitpunkt der API-Abfrage, nicht dem tatsächlichen Dosierzeitpunkt. Die Bilanz wird lokal in Home Assistant gespeichert (UTC-Zeitstempel, Tagesgrenze nach HA-Zeitzone).
+- Bei pausierter Dosierung können Sollmengen weiterhin angezeigt werden. Maßgeblich für den abgeleiteten Verbrauch ist allein die beobachtete Füllstandsänderung.
+
+Nicht als alleinige Grundlage für automatische Dosierung oder sicherheitskritische Entscheidungen verwenden.
+
+## Schnittstellen
+
+Nur diese HTTP-GET-Endpunkte werden abgefragt:
+
+| Pfad | Intervall |
+|---|---|
+| `/api/ph/live` | 60 s |
+| `/api/containers` | 60 s |
+| `/api/temperature/status` | 60 s |
+| `/api/name` | 60 s |
+| `/api/network/status` | 60 s |
+| `/api/ph/history.bin` | 10 min |
+| `/api/temperature/history.bin` | 10 min |
+| `/api/ui/config` | 60 min |
+
+Die Implementierung nutzt eine fest definierte Liste zulässiger Endpunkte, deaktiviert Redirects und stoppt Abfragen eines Endpunkts nach HTTP 401/403 bis zum Neustart. Keine Authentifizierungsumgehung; PIN-geschützte APIs werden nicht unterstützt. Fehlende oder ungültige Messwerte bleiben unbekannt bzw. nicht verfügbar. Zugangsdaten, PINs, WLAN-SSID und MAC-Adressen werden nicht in Entitäten übernommen. Die Netzwerkdiagnose enthält lokale IP und Hostname; bei Fehlerberichten unbedingt anonymisieren.
+
+Das beobachtete Geräteprotokoll nutzt 8-Byte-Datensätze (Little Endian: Unix-Zeitstempel uint32, pH × 100 uint16, Temperatur × 100 uint16). Der Verlauf ist geräteseitig typischerweise ungefähr zehnminütlich und zeitlich begrenzt.
+
+## Entwicklung und Fehlerberichte
+
+```sh
+python -m pip install aiohttp
+python -m unittest discover -s tests -v
+node --check www/reefmanager-overview-card.js
+```
+
+Offline-Tests verwenden ausschließlich synthetische Beispiele. Bitte bei Fehlern Home-Assistant-Version, ReefManager-Firmware, betroffenen Endpunkt und anonymisierte strukturierte Antwort angeben. Keine IP-Adresse, Gerätekennungen, PINs, Zugangsdaten oder privaten Messhistorien veröffentlichen.
+
+Hinweis: Das [Community-Projekt reefmanager-diy-card](https://github.com/Meisterjaegers/reefmanager-diy-card) war eine Orientierung für die API-/Historienformat-Recherche. Dieses Projekt ist unabhängig vom Hersteller und von diesem Community-Projekt.
+
+## Lizenz
+
+[PolyForm Noncommercial License 1.0.0](LICENSE). Nutzung und Weiterentwicklung für nichtkommerzielle Zwecke sind gemäß den Lizenzbedingungen erlaubt. Für kommerzielle Nutzung ist grundsätzlich eine gesonderte Erlaubnis erforderlich; die Lizenz sieht bestimmte Organisationen ausdrücklich als zulässige Nutzer vor. Das Projekt ist öffentlich quellverfügbar (Source Available), nicht OSI-Open-Source.
+
+---
+
+## English summary
+
+Unofficial, read-only local ReefManager integration for Home Assistant. Automatically discovers dosing containers and exposes water parameters, device history, and diagnostics. Configure your own private IPv4 address, optional KH container, and temperature control through the HA UI. KH consumption is inferred from decreases in the reported container level, not verified pump operation. Supports no write operations. The optional dashboard card displays device history, container rings and remaining volume. Public beta tested offline; other firmware and the public build in a live HA instance still need validation. German entity labels and card UI for now; setup flow is available in English and German. Noncommercial use under the license above.

@@ -2,8 +2,8 @@
 // Required Notice: Copyright 2026 mariohaas (https://github.com/mariohaas/reefmanager-homeassistant)
 // https://polyformproject.org/licenses/noncommercial/1.0.0
 /*
- * ReefManager Overview Card 1.0.0
- * Read-only dashboard for the local ReefManager HA integration (0.3.x).
+ * ReefManager Overview Card 1.0.1
+ * Read-only dashboard for the local ReefManager HA integration.
  * Uses only the HA state snapshot; no HTTP requests, services or device writes.
  */
 (() => {
@@ -127,16 +127,12 @@
   const idIs = (s,suffix) => !!s && s.entity_id.toLowerCase().endsWith(suffix);
 
   function discover(hass, deviceId) {
-    const states = Object.values(hass.states || {}).filter(s => !deviceId || hass.entities?.[s.entity_id]?.device_id === deviceId);
-    const markedDevices = new Set(states.filter(s=>attr(s).container===true).map(s=>hass.entities?.[s.entity_id]?.device_id).filter(Boolean));
-    const isReef = s => {
+    // Names can also match HACS updates, switches and automations.
+    const states = Object.values(hass.states || {}).filter(s => {
       const entity = hass.entities?.[s.entity_id];
-      const device = entity?.device_id && hass.devices?.[entity.device_id];
-      return entity?.platform === "reefmanager" || markedDevices.has(entity?.device_id) ||
-        String(device?.manufacturer || "").toLowerCase() === "reefmanager" ||
-        /(?:^|[_.])reefmanager(?:_|$)/i.test(s.entity_id);
-    };
-    const deviceIds = new Set(states.filter(isReef).map(s => hass.entities?.[s.entity_id]?.device_id).filter(Boolean));
+      return entity?.platform === "reefmanager" && (!deviceId || entity.device_id === deviceId);
+    });
+    const deviceIds = new Set(states.map(s => hass.entities[s.entity_id].device_id).filter(Boolean));
     if (!deviceId && deviceIds.size > 1) return {ambiguous:true, containers:[]};
     const isContainer = s => {
       const a = attr(s);
@@ -146,7 +142,7 @@
       attr(s).icon === "mdi:ph" && attr(s).state_class === "measurement";
     const isTemp = s => own(attr(s),"controls") && own(attr(s),"currentTemp") ||
       attr(s).device_class === "temperature" && attr(s).state_class === "measurement";
-    const recognized = states.filter(s => s.entity_id.startsWith("sensor.") && (isReef(s) || attr(s).container === true));
+    const recognized = states.filter(s => s.entity_id.startsWith("sensor."));
     const containers = recognized.filter(s => isContainer(s)).sort((a,b) =>
       (number(attr(a).port) ?? 999) - (number(attr(b).port) ?? 999) || a.entity_id.localeCompare(b.entity_id));
     const find = (matcher,fallback) => recognized.find(s => matcher(s) && usable(s)) ||
@@ -156,7 +152,7 @@
     const isHistory = s => Array.isArray(attr(s).samples) && attr(s).sample_format === "[unix_utc_seconds, value]";
     const phHistory = find(s=>isHistory(s) && (attr(s).icon==="mdi:ph" || idIs(s,"_ph_verlauf")),s=>idIs(s,"_ph_verlauf"));
     const tempHistory = find(s=>isHistory(s) && (attr(s).device_class==="temperature" || idIs(s,"_temperatur_verlauf")),s=>idIs(s,"_temperatur_verlauf"));
-    const conn = states.find(s=>s.entity_id.startsWith("binary_sensor.") && isReef(s) &&
+    const conn = states.find(s=>s.entity_id.startsWith("binary_sensor.") &&
       (own(attr(s),"api_errors") || idIs(s,"_verfuegbar"))) || null;
     return {ph,temp,phHistory,tempHistory,conn,containers};
   }

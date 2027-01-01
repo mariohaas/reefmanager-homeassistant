@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import re
 import time
 
 from aiohttp import ClientError, ClientTimeout
@@ -50,12 +51,79 @@ def validate_host(host: str) -> str:
     return str(address)
 
 
+class AuthError(ValueError):
+    """Authentication failure with a non-sensitive config-flow reason."""
+
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
 class ReefClient:
-    def __init__(self, session, host: str):
+    def __init__(self, session, host: str, pin=None):
         self.session = session
         self.host = validate_host(host)
+        self._pin = pin
+        self._cookies = {}
+        self._auth_error = None
         self.blocked = {}
         self._last_request = {}
+
+    async def _auth_request(self, login=False):
+        url = f"http://{self.host}/api/auth/" + ("login" if login else "status")
+        kwargs = dict(allow_redirects=False, timeout=ClientTimeout(total=TIMEOUT),
+                      cookies=dict(self._cookies), headers={"Cache-Control": "no-store"})
+        try:
+            request = (self.session.post(url, json={"pin": self._pin}, **kwargs)
+                       if login else self.session.get(url, **kwargs))
+            async with request as response:
+                if response.status == 429:
+                    raise AuthError("locked", "Geräteanmeldung gesperrt. Bitte später neu konfigurieren.")
+                if response.status in (401, 403):
+                    raise AuthError("invalid_auth", "Anmeldung abgelehnt. Bitte Geräte-PIN neu konfigurieren.")
+                if response.status != 200:
+                    raise AuthError("auth_unavailable", "Geräteanmeldung nicht verfügbar.")
+                data = json.loads(await response.read())
+                if not isinstance(data, dict):
+                    raise AuthError("auth_unavailable", "Ungültige Antwort der Geräteanmeldung.")
+                # Only replay device cookies on requests to this fixed local host.
+                for name, cookie in response.cookies.items():
+                    if not cookie["secure"]:
+                        self._cookies[name] = cookie.value
+                return data
+        except AuthError:
+            raise
+        except (ClientError, TimeoutError, ValueError, UnicodeError):
+            raise AuthError("auth_unavailable", "Geräteanmeldung nicht erreichbar.") from None
+
+    async def authenticate(self, *, validate=False):
+        if not self._pin:
+            return
+        if self._auth_error:
+            raise AuthError(*self._auth_error)
+        if not re.fullmatch(r"[0-9]{4}", self._pin):
+            raise AuthError("pin_format", "Die Geräte-PIN muss aus vier Ziffern bestehen.")
+        try:
+            state = await self._auth_request()
+            if state.get("supported") is not True:
+                raise AuthError("auth_unavailable", "Gerät unterstützt keine PIN-Anmeldung.")
+            if state.get("locked"):
+                raise AuthError("locked", "Geräteanmeldung gesperrt. Bitte später neu konfigurieren.")
+            if not state.get("enabled"):
+                if validate:
+                    raise AuthError("auth_disabled", "Der PIN-Schutz am Gerät ist deaktiviert.")
+                return
+            if state.get("authed") and not validate:
+                return
+            result = await self._auth_request(login=True)
+            if result.get("success") is not True:
+                raise AuthError("invalid_auth", "PIN abgelehnt. Bitte ReefManager neu konfigurieren.")
+            if not (await self._auth_request()).get("authed"):
+                raise AuthError("auth_unavailable", "Gerätesitzung konnte nicht bestätigt werden.")
+        except AuthError as err:
+            if err.reason in ("locked", "invalid_auth"):
+                self._auth_error = (err.reason, str(err))
+            raise
 
     async def read_all(self, group=ENDPOINTS) -> dict:
         if any(endpoint not in ALL_ENDPOINTS for endpoint in group):
@@ -69,14 +137,16 @@ class ReefClient:
                 continue
             binary = key.endswith("_history") or key == "logs"
             try:
+                if key == "logs":
+                    await self.authenticate()
                 async with self.session.get(
                     f"http://{self.host}{path}",
-                    headers={"Accept": "text/plain" if key == "logs" else "application/octet-stream" if binary else "application/json"},
+                    cookies=dict(self._cookies), headers={"Accept": "text/plain" if key == "logs" else "application/octet-stream" if binary else "application/json"},
                     allow_redirects=False, timeout=ClientTimeout(total=TIMEOUT),
                 ) as response:
                     if response.status != 200:
                         result["errors"][key] = f"HTTP {response.status}"
-                        if response.status in (401, 403):
+                        if response.status == 403 or (response.status == 401 and not self._pin):
                             self.blocked[key] = result["errors"][key]
                         continue
                     result["http_ok"].append(key)
@@ -89,6 +159,8 @@ class ReefClient:
                             raise ValueError("Wrong history port")
                     result[key] = parser(payload)
                     result["times"][key] = time.time()
+            except AuthError as err:
+                result["errors"][key] = str(err)
             except (ClientError, asyncio.TimeoutError, ValueError, UnicodeError) as err:
                 result["errors"][key] = type(err).__name__
         return result
@@ -124,12 +196,16 @@ class ReefClient:
             raise ValueError("Ungültiger Port")
         if path not in {"/api/containers/action", "/api/pump/setPause", "/api/pump/startDoseAmount"} or path in self.blocked:
             raise ValueError("Geräteaktion gesperrt")
+        await self.authenticate()
         try:
             async with self.session.post(
-                f"http://{self.host}{path}", json=payload, allow_redirects=False,
+                f"http://{self.host}{path}", json=payload, cookies=dict(self._cookies), allow_redirects=False,
                 timeout=ClientTimeout(total=TIMEOUT),
             ) as response:
-                if response.status in (401, 403):
+                if response.status == 401:
+                    self._cookies.clear()
+                    raise ValueError("HTTP 401 – Anmeldung erforderlich. ReefManager → Neu konfigurieren → Geräte-PIN prüfen. Befehl nicht wiederholt.")
+                if response.status == 403:
                     self.blocked[path] = response.status
                 if not 200 <= response.status < 300:
                     raise ValueError(f"Geräteaktion nicht bestätigt (HTTP {response.status})")

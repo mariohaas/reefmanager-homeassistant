@@ -3,16 +3,42 @@
     "step": {
       "user": {
         "title": "ReefManager verbinden",
-        "description": "Gib die lokale IPv4-Adresse ein. Die Integration verwendet ausschließlich lesende HTTP-Abfragen.",
-        "data": {"host": "IP-Adresse"}
+        "description": "Verbinde deinen ReefManager, um Wasserwerte und Füllstände zu überwachen, Dosierpumpen zu steuern und Füllstände zu korrigieren. Bei aktivem PIN-Schutz kannst du die vierstellige Geräte-PIN angeben. Die Verbindung im lokalen Netzwerk verwendet unverschlüsseltes HTTP.",
+        "data": {
+          "host": "IP-Adresse",
+          "password": "Geräte-PIN (optional)"
+        }
       },
       "ports": {
         "title": "Aquarienports auswählen",
         "description": "Wähle den KH-Kanister für die optionale Verbrauchserfassung und die Temperaturregelung für die Anzeige. Wähle — wenn nicht vorhanden. Alle Kanister werden automatisch importiert.",
-        "data": {"kh_port": "KH-Kanister (optional)", "temperature_port": "Temperaturregelung (optional)"}
+        "data": {
+          "kh_port": "KH-Kanister (optional)",
+          "temperature_port": "Temperaturregelung (optional)"
+        }
+      },
+      "reconfigure": {
+        "title": "ReefManager anmelden",
+        "description": "Gib die vierstellige PIN der Geräteoberfläche ein. Home Assistant speichert sie im Konfigurationseintrag und überträgt sie per unverschlüsseltem HTTP im lokalen Netz. Beim Entfernen bleibt die PIN am Gerät unverändert.",
+        "data": {
+          "password": "Geräte-PIN (optional)",
+          "remove_pin": "Gespeicherte PIN aus Home Assistant entfernen"
+        }
       }
     },
-    "error": {"invalid_host": "Gib eine private lokale IPv4-Adresse ein.", "cannot_connect": "Keine unterstützte Messwert- oder Kanisterabfrage lieferte gültige Daten."},
-    "abort": {"already_configured": "Dieser ReefManager ist bereits eingerichtet."}
+    "error": {
+      "invalid_host": "Gib eine private lokale IPv4-Adresse ein.",
+      "cannot_connect": "Keine unterstützte Messwert- oder Kanisterabfrage lieferte gültige Daten.",
+      "pin_format": "Die PIN muss aus vier Ziffern bestehen.",
+      "invalid_auth": "Anmeldung abgelehnt. Prüfe die Geräte-PIN.",
+      "locked": "Die Anmeldung ist vorübergehend gesperrt. Warte die Sperrzeit am Gerät ab.",
+      "auth_disabled": "Der PIN-Schutz ist am Gerät deaktiviert. Lass die PIN leer.",
+      "auth_unavailable": "Die Anmeldung am ReefManager konnte nicht bestätigt werden.",
+      "choose_pin": "Gib entweder die PIN ein oder wähle „Gespeicherte PIN aus Home Assistant entfernen“."
+    },
+    "abort": {
+      "already_configured": "Dieser ReefManager ist bereits eingerichtet.",
+      "reconfigure_successful": "Die Anmeldung wurde aktualisiert."
+    }
   }
 }

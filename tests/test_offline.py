@@ -603,5 +603,84 @@ class PumpDetailTests(unittest.IsolatedAsyncioTestCase):
             controls.check_volume(pump, 1)
 
 
+class AuthSession:
+    def __init__(self):
+        self.calls = []
+        self.locked = False
+        self.reject = False
+        self.denied = False
+        self.expire = False
+
+    def get(self, url, **kwargs):
+        return self.request(url, kwargs)
+
+    def post(self, url, **kwargs):
+        return self.request(url, kwargs)
+
+    def request(self, url, kwargs):
+        from http.cookies import SimpleCookie
+        path = url.split("/api/")[1]
+        self.calls.append(path)
+        assert not kwargs["allow_redirects"]
+        logged_in = kwargs.get("cookies", {}).get("sid") == "test" and not self.expire
+        cookies = SimpleCookie()
+        if path == "auth/status":
+            result = FakeResponse(200, dict(supported=True, enabled=True, authed=logged_in, locked=self.locked))
+        elif path == "auth/login":
+            assert kwargs["json"] == {"pin": "0123"}
+            result = FakeResponse(401 if self.reject else 200, dict(success=not self.reject))
+            if not self.reject:
+                cookies["sid"] = "test"
+                self.expire = False
+        elif path in ("pump/setPause", "pump/startDoseAmount"):
+            result = FakeResponse(200 if logged_in and not self.denied else 401, dict(status="success"))
+        else:
+            raise AssertionError(path)
+        result.cookies = cookies
+        return result
+
+
+class AuthTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.session = AuthSession()
+        self.client = api.ReefClient(self.session, "192.168.1.1", "0123")
+
+    async def test_login_reuse_and_expiry(self):
+        await self.client.set_paused(7, 2000000000)
+        await self.client.set_paused(7, 0)
+        self.assertEqual(self.session.calls.count("auth/login"), 1)
+        self.session.expire = True
+        await self.client.dose(7, 1)
+        self.assertEqual(self.session.calls.count("auth/login"), 2)
+        self.assertEqual(self.session.calls.count("pump/startDoseAmount"), 1)
+
+    async def test_wrong_pin_stops(self):
+        self.session.reject = True
+        for _ in range(2):
+            with self.assertRaises(api.AuthError) as err:
+                await self.client.dose(7, 1)
+            self.assertNotIn("0123", str(err.exception))
+        self.assertEqual(self.session.calls, ["auth/status", "auth/login"])
+
+    async def test_locked(self):
+        self.session.locked = True
+        with self.assertRaises(api.AuthError):
+            await self.client.set_paused(7, 0)
+        self.assertEqual(self.session.calls, ["auth/status"])
+
+    async def test_401_no_replay(self):
+        self.session.denied = True
+        with self.assertRaisesRegex(ValueError, "401"):
+            await self.client.dose(7, 1)
+        self.assertEqual(self.session.calls.count("pump/startDoseAmount"), 1)
+        self.assertEqual(self.session.calls.count("auth/login"), 1)
+
+    async def test_invalid_format(self):
+        for pin in ("123", "abcd", "12345"):
+            with self.assertRaises(api.AuthError):
+                await api.ReefClient(self.session, "192.168.1.1", pin).authenticate(validate=True)
+        self.assertFalse(self.session.calls)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

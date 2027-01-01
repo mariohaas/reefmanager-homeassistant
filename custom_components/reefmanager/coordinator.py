@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import logging
 import time
 
-from homeassistant.const import CONF_HOST
+from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_utc_time_change
 from homeassistant.helpers.storage import Store
@@ -35,7 +35,7 @@ class ReefCoordinator(DataUpdateCoordinator):
         self.host = entry.data[CONF_HOST]
         self.kh_port = entry.data.get(CONF_KH_PORT)
         self.temperature_port = entry.data.get(CONF_TEMP_PORT)
-        self.client = ReefClient(async_get_clientsession(hass), self.host)
+        self.client = ReefClient(async_get_clientsession(hass), self.host, entry.data.get(CONF_PASSWORD))
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self.ledger = Ledger()
         self.known_ports: dict[int, str] = {}

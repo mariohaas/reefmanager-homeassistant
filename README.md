@@ -2,9 +2,9 @@
 
 [![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue)](LICENSE)
 
-Inoffizielle, standardmäßig lokal lesende Home-Assistant-Integration für ReefManager-Meerwasseraquarien. Mit optionaler Dashboard-Karte für pH, Temperatur und alle Dosierkanister.
+Mit dieser inoffiziellen Integration überwachst du pH-Wert, Temperatur und Kanisterfüllstände direkt in Home Assistant. Du kannst einzelne Dosierpumpen pausieren, wieder freigeben, eine Menge in mL manuell dosieren und Füllstände korrigieren. Die optionale Dashboard-Karte führt zu den jeweiligen Untergeräten.
 
-> **Beta (0.5.0-beta.3):** Die API und der private Vorläufer wurden mit ReefManager-Firmware `4.3.8s_BLE` und Home Assistant `2026.12.4` erprobt. Die verallgemeinerte öffentliche Fassung ist offline getestet, aber noch nicht an weiteren Geräten oder in einer separaten Home-Assistant-Testinstanz praktisch geprüft. Andere Firmwareversionen sind nicht bestätigt.
+> **Beta (0.5.0-beta.4):** Die API und der private Vorläufer wurden mit ReefManager-Firmware `4.3.8s_BLE` und Home Assistant `2026.12.4` erprobt. Die verallgemeinerte öffentliche Fassung ist offline getestet, aber noch nicht an weiteren Geräten oder in einer separaten Home-Assistant-Testinstanz praktisch geprüft. Andere Firmwareversionen sind nicht bestätigt.
 
 ## Funktionen
 
@@ -37,6 +37,14 @@ Die manuelle Dosierung und die Pausensteuerung sind standardmäßig sichtbar. Vo
 - **Manuelle Dosiermenge** nimmt mL in 0,1-mL-Schritten entgegen. Erst **Jetzt dosieren** startet die gezielte Dosierung. Die Eingabe gilt 60 Sekunden und wird durch Eingabe von 0, beim ersten Versuch oder beim Neuladen verworfen. Die manuelle Aktion erfordert einen passenden Kanister mit ausreichendem Restvolumen, eindeutige Statusdaten und eine nicht pausierte, störungsfreie, stehende Pumpe. Die Restmenge ist keine Empfehlung für eine verträgliche Dosierung. Bei fehlender Bestätigung zuerst am Gerät prüfen. Es erfolgt keine automatische Wiederholung.
 - **Dosierzeitpunkte** zeigt die aktiven Uhrzeiten inklusive Minutenversatz. Die Attribute enthalten die Abstände bis zum jeweils folgenden Termin in Minuten, einschließlich des Übergangs zum Folgetag. **Nächste geplante Dosierung** berücksichtigt Pause und Sperre. Berechnung nach HA-Ortszeit, Gerät und HA müssen dieselbe Zeitzone nutzen. Eine Planung ist keine Ausführungsbestätigung.
 - **Dosierhistorie** zeigt das neueste Gerätedatum. Das Attribut `days` enthält bis zu sieben Tage mit Tagesmengen für Zeitplan, manuell und gesamt sowie den Stundenmarkierungen für ausgeführte und pausierte Termine. Die drei heutigen Mengen sind eigene Sensoren. Fehlende Tagesdaten bleiben unbekannt. Die Stundenmarkierung gibt keine exakte Startminute oder Einzelmenge an. Ein fehlender Eintrag belegt keinen Fehler. Die bisherige KH-Bilanz bleibt unverändert getrennt.
+
+## Anmeldung bei PIN-Schutz
+
+Bei einer bestehenden Installation öffnest du **Einstellungen → Geräte & Dienste → ReefManager → ⋮ → Neu konfigurieren**. Gib dort die vierstellige Geräte-PIN ein. Bei der Ersteinrichtung steht das Feld direkt unter der IP-Adresse. Ohne PIN-Schutz bleibt es leer.
+
+Home Assistant speichert die PIN im Konfigurationseintrag. Verwende die Integration nur in einem vertrauenswürdigen lokalen Netz. Der Controller verwendet unverschlüsseltes HTTP. Die PIN wird weder in Entitätsattributen noch in der Dashboard-Karte angezeigt. Die Option zum Entfernen löscht nur die in Home Assistant hinterlegte PIN.
+
+Bei **HTTP 401** prüfe die Anmeldung. Auch bei funktionierenden Messwerten können das Gerätelog und Schreibaktionen geschützt sein. Eine abgelehnte Aktion wird nicht automatisch wiederholt. Bei unklarer Rückmeldung vor einem weiteren Dosierauftrag den Gerätezustand prüfen.
 
 ## Installation
 
@@ -140,7 +148,7 @@ Nur diese HTTP-GET-Endpunkte werden abgefragt:
 | `/api/temperature/history.bin` | 10 min |
 | `/api/ui/config` | 60 min |
 
-Die Implementierung nutzt eine fest definierte Liste zulässiger Endpunkte, deaktiviert Redirects und stoppt Abfragen eines Endpunkts nach HTTP 401/403 bis zum Neustart. Keine Authentifizierungsumgehung; PIN-geschützte APIs werden nicht unterstützt. Fehlende oder ungültige Messwerte bleiben unbekannt bzw. nicht verfügbar. Zugangsdaten, PINs, WLAN-SSID und MAC-Adressen werden nicht in Entitäten übernommen. Die Netzwerkdiagnose enthält lokale IP und Hostname; bei Fehlerberichten unbedingt anonymisieren.
+Bei hinterlegter PIN prüft die Integration vor dem Logabruf und vor Schreibaktionen die Sitzung über `/api/auth/status`. Bei Bedarf meldet sie sich über `/api/auth/login` an. Weiterleitungen sind deaktiviert. Nach abgelehnter PIN wird kein weiterer automatischer Anmeldeversuch in dieser Instanz unternommen. Fehlende oder ungültige Messwerte bleiben unbekannt bzw. nicht verfügbar. Zugangsdaten, PINs, WLAN-SSID und MAC-Adressen werden nicht in Entitäten übernommen. Die Netzwerkdiagnose enthält lokale IP und Hostname; bei Fehlerberichten unbedingt anonymisieren.
 
 Das beobachtete Geräteprotokoll nutzt 8-Byte-Datensätze (Little Endian: Unix-Zeitstempel uint32, pH × 100 uint16, Temperatur × 100 uint16). Der Verlauf ist geräteseitig typischerweise ungefähr zehnminütlich und zeitlich begrenzt.
 
@@ -161,7 +169,3 @@ Hinweis: Das [Community-Projekt reefmanager-diy-card](https://github.com/Meister
 [PolyForm Noncommercial License 1.0.0](LICENSE). Nutzung und Weiterentwicklung für nichtkommerzielle Zwecke sind gemäß den Lizenzbedingungen erlaubt. Für kommerzielle Nutzung ist grundsätzlich eine gesonderte Erlaubnis erforderlich; die Lizenz sieht bestimmte Organisationen ausdrücklich als zulässige Nutzer vor. Das Projekt ist öffentlich quellverfügbar (Source Available), nicht OSI-Open-Source.
 
 ---
-
-## English summary
-
-Unofficial, local ReefManager integration for Home Assistant. Automatically discovers dosing containers and exposes water parameters, device history, and diagnostics. Configure your own private IPv4 address, optional KH container, and temperature control through the HA UI. KH consumption is inferred from decreases in the reported container level, not verified pump operation. Pump controls are visible by default. Container corrections and external firmware checks are optional. The optional dashboard card displays device history, container rings and remaining volume. Public beta tested offline; other firmware and the public build in a live HA instance still need validation. German entity labels and card UI for now; setup flow is available in English and German. Noncommercial use under the license above.

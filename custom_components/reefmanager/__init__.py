@@ -8,7 +8,7 @@ from homeassistant.const import Platform
 
 from .coordinator import ReefCoordinator
 
-PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.NUMBER, Platform.UPDATE]
+PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.NUMBER, Platform.BUTTON, Platform.DATETIME, Platform.UPDATE]
 
 
 async def async_setup(hass, config):

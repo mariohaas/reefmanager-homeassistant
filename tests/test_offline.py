@@ -302,14 +302,14 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
     async def test_pause_resume_and_correction(self):
         from dataclasses import replace
         self.ui.prepare(self.pump, 1)
-        await self.ui.set_paused(self.pump, True)
-        self.device.set_paused.assert_awaited_once_with(0, True)
+        await self.ui.set_paused(self.pump, 2000000000)
+        self.device.set_paused.assert_awaited_once_with(0, 2000000000)
         with self.assertRaises(ValueError):
             await self.ui.dose_now(0)
-        paused = replace(self.pump, paused=True)
+        paused = replace(self.pump, paused=True, until=2000000000)
         self.device.read_pump.return_value = paused
-        await self.ui.set_paused(paused, False)
-        self.device.set_paused.assert_awaited_with(0, False)
+        await self.ui.set_paused(paused, 0)
+        self.device.set_paused.assert_awaited_with(0, 0)
         with self.assertRaises(ValueError):
             await self.ui.correct(paused, 501)
         await self.ui.correct(paused, 0)
@@ -393,6 +393,115 @@ class WriteTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await client.set_remaining(3, 30)
         self.assertEqual(session.calls, 1)
+
+
+pumps = importlib.import_module("reefmanager.pumps")
+
+
+class ScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self.zone = ZoneInfo("Europe/Berlin")
+        self.now = datetime(2027, 1, 1, 10, 48, tzinfo=self.zone)
+        self.row = {"port": 7, "name": "Example", "pauseEndTime": 0, "totalDailyDose": 10,
+                    "isDosing": False, "crashDetected": False, "delayMinutes": 30,
+                    "timePoints": [{"hour": 9, "active": True}, {"hour": 11, "active": False}]}
+
+    def parse(self):
+        return pumps.status({"pumps": [self.row]})[7]
+
+    def test_timed_pause_skips_next_morning(self):
+        self.row["pauseEndTime"] = int(datetime(2027, 1, 2, 10, 53, tzinfo=self.zone).timestamp())
+        result = pumps.schedule(self.parse(), self.now)
+        self.assertTrue(result["paused"])
+        self.assertEqual(result["next"], datetime(2027, 1, 3, 9, 30, tzinfo=self.zone))
+        self.assertEqual(result["intervals"], [1440])
+
+    def test_hourly(self):
+        self.row.update(delayMinutes=0, timePoints=[dict(hour=i, active=1) for i in range(24)])
+        result = pumps.schedule(self.parse(), self.now)
+        self.assertEqual(result["intervals"], [60] * 24)
+        self.assertEqual(result["next"].hour, 11)
+        self.assertEqual(result["next"].minute, 0)
+
+    def test_midnight_and_dst(self):
+        self.row.update(delayMinutes=90, timePoints=[dict(hour=23, active=True)])
+        self.assertEqual(pumps.schedule(self.parse(), self.now)["times"], ["00:30"])
+        self.row.update(delayMinutes=30, timePoints=[dict(hour=2, active=True)])
+        now = datetime(2027, 3, 28, 1, tzinfo=self.zone)
+        self.assertEqual(pumps.schedule(self.parse(), now)["next"].day, 29)
+
+    def test_missing_pause_or_crash(self):
+        self.row["crashDetected"] = True
+        self.assertIsNone(pumps.schedule(self.parse(), self.now)["next"])
+        del self.row["pauseEndTime"]
+        self.assertIsNone(pumps.schedule(self.parse(), self.now)["paused"])
+        self.assertIsNone(pumps.pump_state(7, self.parse(), None, None, self.now))
+
+    def test_control_guards(self):
+        for changes in ({"isDosing": True}, {"crashDetected": True}, {"name": "Changed"}):
+            self.row.update(changes)
+            pump = pumps.pump_state(7, self.parse(), dict(vessel(30), name="Example"),
+                                    {"name": "Example"}, self.now)
+            with self.assertRaises(ValueError):
+                controls.check_volume(pump, 1)
+            self.row.update(isDosing=False, crashDetected=False, name="Example")
+
+    def test_history(self):
+        record = {"date": 20270101, "scheduled_ml": 2.4, "manual_ml": 3, "total_ml": 5.4,
+                  "hour_mask": 1 + (1 << 23), "paused_mask": 3}
+        day = pumps.history({"history": [record]})["days"][0]
+        self.assertEqual(day["date"], "2027-01-01")
+        self.assertEqual(day["executed_hours"], [0, 23])
+        self.assertEqual(day["paused_hours"], [1])
+        self.assertEqual(day["total_ml"], 5.4)
+
+    def test_missing_fields_never_zero(self):
+        day = pumps.history({"history": [{"date": "20270101"}]})["days"][0]
+        self.assertIsNone(day["total_ml"])
+        self.assertIsNone(day["executed_hours"])
+        with self.assertRaises(ValueError):
+            pumps.history({"history": [{"date": "20270230"}]})
+
+
+class PumpHTTPTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_commands(self):
+        class Session:
+            calls = []
+            def post(self, url, **kwargs):
+                self.calls.append((url, kwargs["json"], kwargs["allow_redirects"]))
+                return FakeResponse(200, {"status": "success", "duration_ms": 1234})
+        s = Session()
+        c = api.ReefClient(s, "192.168.1.1")
+        await c.set_paused(7, 2000000000)
+        await c.set_paused(7, 0)
+        self.assertEqual((await c.dose(7, 1.2))["duration_ms"], 1234)
+        self.assertEqual(s.calls, [
+            ("http://192.168.1.1/api/pump/setPause", {"port": 7, "pauseEndTime": 2000000000}, False),
+            ("http://192.168.1.1/api/pump/setPause", {"port": 7, "pauseEndTime": 0}, False),
+            ("http://192.168.1.1/api/pump/startDoseAmount", {"port": 7, "amount": 1.2}, False)])
+
+    async def test_no_retry_ambiguous_result(self):
+        class Session:
+            calls = 0
+            def post(self, url, **kwargs):
+                self.calls += 1
+                return FakeResponse(200, {"success": True})
+        s = Session()
+        c = api.ReefClient(s, "192.168.1.1")
+        with self.assertRaises(ValueError):
+            await c.dose(7, 1.2)
+        self.assertEqual(s.calls, 1)
+
+    async def test_history_url(self):
+        class Session:
+            def get(self, url, **kwargs):
+                self.url = url
+                return FakeResponse(200, {"history": []})
+        s = Session()
+        c = api.ReefClient(s, "192.168.1.1")
+        result = await c.read_all((api.PUMP_HISTORY[7],))
+        self.assertEqual(s.url, "http://192.168.1.1/api/pump/getHistory?port=7")
+        self.assertEqual(result["doses_7"]["days"], [])
 
 
 if __name__ == "__main__":

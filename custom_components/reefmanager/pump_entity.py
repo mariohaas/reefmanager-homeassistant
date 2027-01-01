@@ -27,6 +27,8 @@ def setup_pumps(entry, add, *classes):
 
 
 class PumpEntity(ReefEntity):
+    _attr_entity_registry_enabled_default = False
+
     def __init__(self, coordinator, pump):
         super().__init__(coordinator, f"pump_{pump.port}_{self.key}", f"{pump.name} {self.label}")
         self.port = pump.port

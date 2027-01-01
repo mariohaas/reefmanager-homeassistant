@@ -37,6 +37,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
                 continue
             pump_ports.add(port)
             entities.append(PumpLog(coordinator, port, row["name"]))
+            entities.extend(pump_sensors(coordinator, port, row["name"]))
             entities.append(FieldSensor(coordinator, f"pump_{port}_points", f"{row['name']} aktive Zeitpunkte",
                                         ("overview", port, "points"), measurement=True))
         if entities:
@@ -234,3 +235,27 @@ class PumpLog(ReefEntity, SensorEntity):
     @property
     def extra_state_attributes(self):
         return {"port": self.port, "entries": self.stats.get("entries", [])}
+
+
+def pump_sensors(coordinator, port, name):
+    def field(key, label, path, **kwargs):
+        return FieldSensor(coordinator, f"pump_{port}_{key}", f"{name} {label}", path, **kwargs)
+
+    def plan_attributes(data):
+        plan = data.get("plans", {}).get(port, {})
+        end = plan.get("pause_end")
+        return {"times": plan.get("times"), "intervals_min": plan.get("intervals"),
+                "pause_end": end.isoformat() if end else None}
+
+    yield field("next", "Nächste geplante Dosierung", ("plans", port, "next"),
+                device_class=SensorDeviceClass.TIMESTAMP)
+    yield field("schedule", "Dosierzeitpunkte", ("plans", port, "times"), attributes=plan_attributes)
+    for key, label in (("scheduled_ml", "Zeitplan dosiert heute"), ("manual_ml", "Manuell dosiert heute"),
+                       ("total_ml", "Gesamt dosiert heute")):
+        yield field(key, label, ("amounts", port, key), unit=UnitOfVolume.MILLILITERS,
+                    measurement=True)
+    yield field("dose_history", "Dosierhistorie", ("doses", port, "latest_date"),
+                attributes=lambda data: {"days": data.get("doses", {}).get(port, {}).get("days", [])})
+    yield field("duration", "Letzte manuelle Solllaufzeit", ("manual_commands", port, "duration_s"),
+                unit="s", device_class=SensorDeviceClass.DURATION, measurement=True,
+                attributes=lambda data: data.get("manual_commands", {}).get(port, {}))

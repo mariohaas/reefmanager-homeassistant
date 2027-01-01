@@ -18,6 +18,9 @@ from homeassistant.util import dt as dt_util
 
 from .api import ReefClient, ENDPOINTS, DIAGNOSTICS, SYSTEM, SLOW_HISTORY, SLOW_UI
 from .const import DOMAIN, CONF_KH_PORT, CONF_TEMP_PORT
+from .api import PUMP_HISTORY, PUMP_STATUS, PUMP_OVERVIEW
+from .controls import PumpControls
+from .pumps import pump_state, schedule
 from .diagnostics_data import level_status
 from .journal import LevelJournal
 from .model import Ledger, day_start, select_temperature
@@ -40,6 +43,9 @@ class ReefCoordinator(DataUpdateCoordinator):
         self.known_ports: dict[int, str] = {}
         self._dirty = False
         self._lock = asyncio.Lock()
+        self.controls = PumpControls(self)
+        self.controls.lock = self._lock
+        self._doses = {}
         self._last_minute = None
         self._unsub = None
         self._stopping = False
@@ -113,6 +119,9 @@ class ReefCoordinator(DataUpdateCoordinator):
             self._last_minute = minute
             data = await self.client.read_all(ENDPOINTS + DIAGNOSTICS)
             await self._slow_data(data, started)
+            await self._pump_history(data, started)
+            self._pump_data(data)
+            data["manual_commands"] = (self.data or {}).get("manual_commands", {})
             now = time.time()
             data["temperature"] = select_temperature(data["temperature"], self.temperature_port)
             containers = data["containers"]
@@ -158,6 +167,7 @@ class ReefCoordinator(DataUpdateCoordinator):
         if self._stopping or self._lock.locked():
             raise ValueError("Gerät beschäftigt")
         async with self._lock:
+            self.controls.pending.pop(port, None)
             actual = await self.client.container(port)
             if any(actual[key] != expected[key] for key in ("name", "current", "max")):
                 raise ValueError("Kanisterdaten geändert, bitte erneut prüfen")
@@ -171,9 +181,81 @@ class ReefCoordinator(DataUpdateCoordinator):
             updated["level_status"] = level_status(updated)
             updated["warning"] = updated["level_status"] != "Bereit" if updated["level_status"] else None
             self.data["containers"][port] = updated
+            self._pump_data(self.data)
             self.levels.previous[port] = time.time(), updated["current"], updated["max"]
             if port == self.kh_port:
                 self.ledger.observe(time.time(), updated)
                 for key in ("today", "rolling"):
                     self.data[key] = dict(self.data[key], value=None, complete=False)
             self.async_update_listeners()
+
+    async def _pump_history(self, data, started):
+        ports = data.get("pump_status") or {}
+        data["doses"] = {}
+        for port in sorted(ports, key=lambda p: self._doses.get(p, (0,))[0]):
+            stamp, records = self._doses.get(port, (0, None))
+            if time.time() - stamp >= 290 and time.time() - started < 20:
+                endpoint = PUMP_HISTORY[port]
+                result = await self.client.read_all((endpoint,))
+                key = endpoint[0]
+                stamp, records = time.time(), result[key]
+                self._doses[port] = stamp, records
+                if key in result["errors"]:
+                    data["errors"][key] = result["errors"][key]
+            if records is not None and time.time() - stamp < 360:
+                data["doses"][port] = records
+
+    def _pump_data(self, data):
+        now = dt_util.now()
+        data["pumps"] = {}
+        data["plans"] = {}
+        data["amounts"] = {}
+        for port, row in (data.get("pump_status") or {}).items():
+            vessel = (data.get("containers") or {}).get(port)
+            summary = (data.get("overview") or {}).get(port) or {}
+            records = data["doses"].get(port, {})
+            if summary.get("crash") is True or records.get("crash") is True:
+                row = dict(row, crash=True)
+            elif row["crash"] is None:
+                row = dict(row, crash=summary.get("crash"))
+            pump = pump_state(port, row, vessel, summary, now)
+            if pump:
+                data["pumps"][port] = pump
+            data["plans"][port] = schedule(row, now)
+            data["amounts"][port] = next(
+                (d for d in records.get("days", []) if d["date"] == now.date().isoformat()), {})
+        for port, intent in list(self.controls.pending.items()):
+            if intent[0] != data["pumps"].get(port):
+                self.controls.pending.pop(port, None)
+
+    async def read_pump(self, port):
+        if self._stopping:
+            raise ValueError("Integration wird beendet")
+        state = await self.client.read_all((ENDPOINTS[1], PUMP_OVERVIEW, PUMP_STATUS))
+        row = (state.get("pump_status") or {}).get(port)
+        overview = (state.get("overview") or {}).get(port)
+        if not row or not overview or overview["name"] != row["name"]:
+            raise ValueError("Pumpenstatus nicht bestätigt")
+        current = pump_state(port, row, (state.get("containers") or {}).get(port), overview, dt_util.now())
+        if not current:
+            raise ValueError("Pumpenstatus fehlt")
+        return current
+
+    async def set_paused(self, port, until):
+        await self.client.set_paused(port, until)
+        result = await self.client.read_all((PUMP_STATUS,))
+        self.data["pump_status"] = result["pump_status"]
+        self._pump_data(self.data)
+        pump = self.data["pumps"].get(port)
+        if not pump or pump.until != until:
+            raise ValueError("Pausenende nicht bestätigt. Bitte am Gerät prüfen.")
+
+    async def dose(self, port, ml):
+        from .model import number
+        self._doses.pop(port, None)
+        self.data.setdefault("manual_commands", {}).pop(port, None)
+        response = await self.client.dose(port, ml)
+        duration = number(response.get("duration_ms"))
+        self.data.setdefault("manual_commands", {})[port] = {
+            "accepted": dt_util.now().isoformat(), "amount_ml": ml,
+            "duration_s": duration / 1000 if duration is not None and duration > 0 else None}

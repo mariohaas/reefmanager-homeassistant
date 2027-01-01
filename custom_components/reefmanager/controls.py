@@ -4,7 +4,7 @@
 """One-shot operator intents. Only a verified device adapter may execute them."""
 import asyncio
 from dataclasses import dataclass
-from time import monotonic
+from time import monotonic, time
 from typing import Protocol
 
 from .model import number
@@ -14,15 +14,17 @@ from .model import number
 class Pump:
     port: int
     name: str
-    capacity: float
-    remaining: float
+    capacity: float | None
+    remaining: float | None
     paused: bool
-    max_manual_ml: float
+    max_manual_ml: float | None
+    until: int = 0
+    blocked: bool = False
 
 
 class PumpAdapter(Protocol):
     async def read_pump(self, port: int) -> Pump: ...
-    async def set_paused(self, port: int, paused: bool) -> None: ...
+    async def set_paused(self, port: int, until: int) -> None: ...
     async def dose(self, port: int, ml: float) -> None: ...
     async def set_remaining(self, port: int, ml: float) -> None: ...
 
@@ -34,7 +36,7 @@ def check_volume(pump, ml, *, correction=False):
     if correction:
         return
     limit = number(pump.max_manual_ml)
-    if (pump.paused is not False or remaining is None or limit is None
+    if (pump.blocked or value != round(value, 1) or value < 0.1 or pump.paused is not False or remaining is None or limit is None
             or not 0 < value <= min(limit, remaining) <= capacity or remaining > capacity):
         raise ValueError("Pumpe pausiert oder Dosiermenge nicht zulässig")
 
@@ -82,16 +84,16 @@ class PumpControls:
                 raise ValueError("Eingabe abgelaufen")
             await self.adapter.dose(port, ml)
 
-    async def set_paused(self, pump, paused):
+    async def set_paused(self, pump, until):
         self.pending.pop(pump.port, None)
-        if self.lock.locked() or type(paused) is not bool:
+        if self.lock.locked() or type(until) is not int or (until != 0 and not time() < until <= 4294967295):
             raise ValueError("Statusänderung nicht möglich")
         async with self.lock:
             current = await self._fresh(pump)
             if type(current.paused) is not bool:
                 raise ValueError("Pumpenstatus unbekannt")
-            if current.paused != paused:
-                await self.adapter.set_paused(pump.port, paused)
+            if current.until != until:
+                await self.adapter.set_paused(pump.port, until)
 
     async def correct(self, pump, ml):
         self.pending.pop(pump.port, None)

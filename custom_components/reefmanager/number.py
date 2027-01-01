@@ -39,6 +39,7 @@ class VolumeInput(PumpEntity, NumberEntity):
 
 
 class ManualAmount(VolumeInput):
+    _attr_native_step = 0.1
     key = "manual_ml"
     label = "Manuelle Dosiermenge"
     _cancel_expiry = None
@@ -55,7 +56,7 @@ class ManualAmount(VolumeInput):
 
     @property
     def native_max_value(self):
-        return self.pump.max_manual_ml if self.pump else 0
+        return (self.pump.max_manual_ml or 0) if self.pump else 0
 
     @property
     def native_value(self):

@@ -5,7 +5,8 @@
 from datetime import datetime
 import re
 
-from .model import number, optional_bool, safe_text
+from .model import number, safe_text
+from .pumps import flag
 
 
 def health(data):
@@ -26,8 +27,8 @@ def overview(data):
         if type(port) is not int or not 0 <= port <= 255 or port in result:
             raise ValueError("Invalid pump port")
         result[port] = {"name": safe_text(item.get("name")) or f"Port {port}",
-                        "running": optional_bool(item.get("isRunning")),
-                        "crash": optional_bool(item.get("crashDetected")),
+                        "running": flag(item.get("isRunning")),
+                        "crash": flag(item.get("crashDetected")),
                         "points": number(item.get("activeTimePointsCount"))}
     return result
 

@@ -29,6 +29,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
             if port in pump_ports:
                 continue
             pump_ports.add(port)
+            entities.append(FieldBinary(coordinator, f"pump_{port}_paused", f"{row['name']} Dosierpause",
+                                        ("plans", port, "paused")))
             for field, label, cls in (("running", "Pumpe läuft", BinarySensorDeviceClass.RUNNING),
                                       ("crash", "Pumpenstörung", BinarySensorDeviceClass.PROBLEM)):
                 entities.append(FieldBinary(coordinator, f"pump_{port}_{field}", f"{row['name']} {label}",

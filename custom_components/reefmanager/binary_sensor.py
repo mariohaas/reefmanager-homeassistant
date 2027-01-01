@@ -60,4 +60,4 @@ class Connectivity(ReefEntity, BinarySensorEntity):
     @property
     def extra_state_attributes(self):
         data = self.coordinator.data
-        return {"api_errors": data["errors"], "kh_data_valid": data["kh_valid"], "all_endpoints_valid": not data["errors"] and all(data.get(k) is not None for k in ("ph", "containers", "temperature", "device", "network", "ui", "ph_history", "temperature_history"))}
+        return {"reefmanager_devices": dict(self.coordinator.device_ids), "api_errors": data["errors"], "kh_data_valid": data["kh_valid"], "all_endpoints_valid": not data["errors"] and all(data.get(k) is not None for k in ("ph", "containers", "temperature", "device", "network", "ui", "ph_history", "temperature_history"))}

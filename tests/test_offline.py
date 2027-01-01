@@ -504,5 +504,36 @@ class PumpHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["doses_7"]["days"], [])
 
 
+devices = importlib.import_module("reefmanager.devices")
+
+
+class DeviceTests(unittest.TestCase):
+    def test_controller_and_diagnostics(self):
+        self.assertEqual(devices.group_for("verfuegbar", 27), "root")
+        for key in ("firmware", "hostname", "wlan_rssi", "reset_reason", "log_events"):
+            self.assertEqual(devices.group_for(key, 27), "info")
+
+    def test_water_measurements(self):
+        for key in ("ph", "ph_history", "ph_stabil", "ph_letzte_protokollierte_messung"):
+            self.assertEqual(devices.group_for(key, None), "ph")
+        for key in ("temperatur", "temperature_history", "luefter_min", "heizer_laeuft",
+                    "thermometer_port", "temperatursensoren_anzahl"):
+            self.assertEqual(devices.group_for(key, None), "temperature")
+
+    def test_pump_and_container_share_port(self):
+        for key in ("pump_0_resume", "container_0", "container_0_correct", "kh_dosierung_heute"):
+            self.assertEqual(devices.group_for(key, 0), "port_0")
+        self.assertEqual(devices.group_for("container_22", 0), "port_22")
+
+    def test_identity_survives_rename_and_offline(self):
+        a = devices.descriptor("A", "Reef", "port_7", {7: "KH"}, None)
+        b = devices.descriptor("A", "Reef", "port_7", {7: "Ca"}, {7: {"name": "Ca"}})
+        c = devices.descriptor("B", "Reef", "port_7", {7: "Ca"}, None)
+        self.assertEqual(a[0], b[0])
+        self.assertNotEqual(a[0], c[0])
+        self.assertNotEqual(a[1], b[1])
+        self.assertEqual(devices.descriptor("A", "Reef", "root", {}, None)[0], "A")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

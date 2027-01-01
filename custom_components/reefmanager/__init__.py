@@ -7,6 +7,7 @@ import logging
 from homeassistant.const import Platform
 
 from .coordinator import ReefCoordinator
+from .entity import register_controller
 
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.NUMBER, Platform.BUTTON, Platform.DATETIME, Platform.UPDATE]
 
@@ -26,6 +27,7 @@ async def async_setup(hass, config):
 async def async_setup_entry(hass, entry):
     coordinator = ReefCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
+    register_controller(hass, coordinator)
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     coordinator.start_polling()

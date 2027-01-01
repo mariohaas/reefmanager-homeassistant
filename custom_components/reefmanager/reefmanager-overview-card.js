@@ -2,7 +2,7 @@
 // Required Notice: Copyright 2026 mariohaas (https://github.com/mariohaas/reefmanager-homeassistant)
 // https://polyformproject.org/licenses/noncommercial/1.0.0
 /*
- * ReefManager Overview Card 1.0.1
+ * ReefManager Overview Card 1.1.0
  * Read-only dashboard for the local ReefManager HA integration.
  * Uses only the HA state snapshot; no HTTP requests, services or device writes.
  */
@@ -31,7 +31,7 @@
     .card { padding:18px 15px 16px; container-type:inline-size; }
     .header { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 2px 15px; }
     .heading { margin:0; font-size:20px; font-weight:650; letter-spacing:-.4px; line-height:1.2; overflow-wrap:anywhere; }
-    .connection { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--rm-muted); white-space:nowrap; }
+    .connection { background:none; border:0; padding:4px; cursor:pointer; display:flex; align-items:center; gap:6px; font-size:12px; color:var(--rm-muted); white-space:nowrap; }
     .dot { width:8px; height:8px; border-radius:50%; background:var(--rm-muted); flex-shrink:0; }
     .connection.on .dot { background:var(--success-color, #2f9d76); }
     .connection.off .dot { background:var(--error-color, #d55d5d); }
@@ -127,13 +127,20 @@
   const idIs = (s,suffix) => !!s && s.entity_id.toLowerCase().endsWith(suffix);
 
   function discover(hass, deviceId) {
-    // Names can also match HACS updates, switches and automations.
-    const states = Object.values(hass.states || {}).filter(s => {
-      const entity = hass.entities?.[s.entity_id];
-      return entity?.platform === "reefmanager" && (!deviceId || entity.device_id === deviceId);
-    });
-    const deviceIds = new Set(states.map(s => hass.entities[s.entity_id].device_id).filter(Boolean));
-    if (!deviceId && deviceIds.size > 1) return {ambiguous:true, containers:[]};
+    const all = Object.values(hass.states || {}).filter(s =>
+      hass.entities?.[s.entity_id]?.platform === "reefmanager");
+    const parents = new Map();
+    for (const state of all) {
+      const group = attr(state).reefmanager_devices;
+      if (group?.root && group.root === hass.entities[state.entity_id].device_id) {
+        for (const id of Object.values(group)) parents.set(id, group.root);
+      }
+    }
+    const root = id => parents.get(id) || hass.devices?.[id]?.parent_device_id || hass.devices?.[id]?.via_device_id || id;
+    const controller = s => root(hass.entities[s.entity_id].device_id);
+    const roots = new Set(all.map(controller).filter(Boolean));
+    if (!deviceId && roots.size > 1) return {ambiguous:true, containers:[]};
+    const states = all.filter(s => !deviceId || controller(s) === root(deviceId));
     const isContainer = s => {
       const a = attr(s);
       return a.container === true || (a.unit_of_measurement === "%" && own(a,"port") && own(a,"current_ml") && own(a,"max_ml"));
@@ -214,6 +221,16 @@
         if (this.isConnected) this._render();
       });
     }
+    _openDevice(state, info=false) {
+      if (!state) return;
+      const id = info ? attr(state).reefmanager_devices?.info : this._hass.entities?.[state.entity_id]?.device_id;
+      if (!id || !this._hass.user?.is_admin || !/^[a-zA-Z0-9_-]+$/.test(id)) {
+        this._moreInfo(state);
+        return;
+      }
+      window.history.pushState(null, "", "/config/devices/device/" + id);
+      window.dispatchEvent(new CustomEvent("location-changed", {detail:{replace:false}}));
+    }
     _moreInfo(state) {
       if (!state) return;
       this.dispatchEvent(new CustomEvent("hass-more-info",{detail:{entityId:state.entity_id},bubbles:true,composed:true}));
@@ -235,7 +252,11 @@
       header.append(node("h2","heading",this._config.title));
       if (data.conn) {
         const on=data.conn.state==="on", off=data.conn.state==="off";
-        const status=node("div","connection "+(on?"on":off?"off":""));
+        const status=node("button","connection "+(on?"on":off?"off":""));
+        status.type="button";
+        status.title="Geräteinfos öffnen";
+        status.setAttribute("aria-label","Geräteinfos öffnen");
+        status.addEventListener("click",()=>this._openDevice(data.conn,true));
         status.append(node("span","dot"),node("span","",on?"Verbunden":off?"Getrennt":"Unbekannt"));
         header.append(status);
       }
@@ -266,7 +287,7 @@
       metric.type="button"; metric.disabled=!state;
       if (state) metric.dataset.entityId=state.entity_id;
       metric.style.setProperty("--accent",color);
-      metric.addEventListener("click",()=>this._moreInfo(state));
+      metric.addEventListener("click",()=>this._openDevice(state));
       const v=val(state), a=attr(state), suffix=v===null?"nicht verfügbar":fmt(v,ph?3:2)+(unit?" "+unit:"");
       metric.setAttribute("aria-label",title+" "+suffix+" – Details öffnen");
       metric.append(node("div","metric-label",title));
@@ -315,7 +336,7 @@
       const tile=node("button","tank"+(valid?"":" unknown"));
       tile.type="button";
       tile.dataset.entityId=state.entity_id;
-      tile.addEventListener("click",()=>this._moreInfo(state));
+      tile.addEventListener("click",()=>this._openDevice(state));
       const name=nameOf(state);
       tile.setAttribute("aria-label",name+(valid?", "+fmt(percent,1)+" Prozent, "+amountfmt(current)+" von "+amountfmt(capacity)+" Milliliter":", nicht verfügbar")+" – Details öffnen");
       const ring=node("div","ring");

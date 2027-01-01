@@ -4,7 +4,7 @@
 
 Inoffizielle, standardmäßig lokal lesende Home-Assistant-Integration für ReefManager-Meerwasseraquarien. Mit optionaler Dashboard-Karte für pH, Temperatur und alle Dosierkanister.
 
-> **Beta (0.5.0-beta.1):** Die API und der private Vorläufer wurden mit ReefManager-Firmware `4.3.8s_BLE` und Home Assistant `2026.12.4` erprobt. Die verallgemeinerte öffentliche Fassung ist offline getestet, aber noch nicht an weiteren Geräten oder in einer separaten Home-Assistant-Testinstanz praktisch geprüft. Andere Firmwareversionen sind nicht bestätigt.
+> **Beta (0.5.0-beta.2):** Die API und der private Vorläufer wurden mit ReefManager-Firmware `4.3.8s_BLE` und Home Assistant `2026.12.4` erprobt. Die verallgemeinerte öffentliche Fassung ist offline getestet, aber noch nicht an weiteren Geräten oder in einer separaten Home-Assistant-Testinstanz praktisch geprüft. Andere Firmwareversionen sind nicht bestätigt.
 
 ## Funktionen
 
@@ -23,7 +23,13 @@ Der Sensor „letzte Füllstandsänderung“ je Port zeigt den Abfragezeitpunkt 
 
 Mehrere Vorgänge im selben Intervall erscheinen nur als Nettoänderung. Auch manuelle Korrekturen können darin enthalten sein. Das Protokoll belegt weder Pumpenlauf noch Erfolg, Fehler oder genaue Dosierzeit. Nach einem Ausfall, bei geänderter Kapazität oder über 150 Sekunden Abstand beginnt die Beobachtung mit einem neuen Ausgangswert.
 
-### Geräteaktionen und Diagnose im Entwicklungsbranch
+### Geräte und Untergeräte
+
+Der ReefManager bleibt als Hauptgerät mit Verbindungsstatus erhalten. Unter Geräteinfos findest du Firmware, Netzwerk und Systemdiagnose. pH und Temperatur besitzen eigene Untergeräte mit ihren Messwerten, Verläufen und zugehörigen Diagnosewerten. Lüfter und Heizung gehören zur Temperatur.
+
+Jeder Port erhält ein Untergerät für Dosierpumpe und Kanister. Der konfigurierte KH-Port enthält außerdem die bisherige KH-Bilanz. Kanister ohne Pumpe erscheinen separat. Die Zuordnung verwendet stabile Portnummern. Die bisherigen Unique IDs und der Konfigurationseintrag bleiben erhalten. Bitte die Integration beim Update nicht löschen. Prüfe Automationen, die das gesamte Hauptgerät als Ziel verwenden, da die zugehörigen Entitäten jetzt auf Untergeräte verteilt sind.
+
+### Geräteaktionen und Diagnose
 
 - Aktiviere bei Bedarf je Kanister die deaktivierte Zahlenentität „Füllstand korrigieren“. Die Eingabe ist die absolute Restmenge in mL. Sie wird direkt nach Prüfung des bisherigen Werts mit `set_level` geschrieben und zurückgelesen. Eine Korrektur startet keine Pumpe. Bei KH entsteht eine Erfassungslücke, damit die Korrektur nicht als Verbrauch erscheint.
 - Der Füllstandsstatus entspricht der Geräteoberfläche. Leer bis 0,1 mL, kritisch bei aktivierter und erreichter Alarmgrenze, niedrig bis 20 %. Eine Füllstandswarnung fasst diese Zustände zusammen.
@@ -84,9 +90,9 @@ show_averages: true
 show_days: true
 ```
 
-Die Karte erkennt Kanister anhand ihrer Entitätsattribute, zeigt den Füllstand als farbigen Ring, Restmenge in mL und die vom Gerät gemeldete Restlaufzeit. Warnfarben sind reine Anzeige und keine Dosierregeln. Anklicken öffnet die HA-Entitätsdetails.
+Die Karte erkennt Kanister anhand ihrer Entitätsattribute, zeigt den Füllstand als farbigen Ring, Restmenge in mL und die vom Gerät gemeldete Restlaufzeit. Warnfarben sind reine Anzeige und keine Dosierregeln. Als Administrator öffnest du über den Verbindungsstatus die Geräteinfos, über die Messwerte pH bzw. Temperatur und über einen Kanister das zugehörige Untergerät. Ohne Administratorrechte öffnet sich die Entitätsansicht. Ein Klick löst keine Dosierung aus.
 
-Die Verlaufsentitäten für pH und Temperatur müssen aktiviert sein. Die Karte liest ihre `samples`-Attribute, keine zusätzlichen ReefManager-API-Anfragen. Bei mehreren ReefManagern pro HA muss pro Karte `device_id` mit der ID des gewünschten HA-Geräts angegeben werden. Die Karte zeigt derzeit deutsche Beschriftungen.
+Die Verlaufsentitäten für pH und Temperatur müssen aktiviert sein. Die Karte liest ihre `samples`-Attribute, keine zusätzlichen ReefManager-API-Anfragen. Bei mehreren ReefManagern pro HA muss pro Karte `device_id` mit der ID des gewünschten Hauptgeräts angegeben werden. Die Karte zeigt derzeit deutsche Beschriftungen.
 
 ## Sensorwerte richtig interpretieren
 

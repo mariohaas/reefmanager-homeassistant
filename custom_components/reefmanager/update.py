@@ -7,9 +7,8 @@ from datetime import timedelta
 from aiohttp import ClientError, ClientTimeout
 from homeassistant.components.update import UpdateEntity
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.device_registry import DeviceInfo
 
-from .const import DOMAIN
+from .entity import device_info
 from .diagnostics_data import latest_firmware
 
 SCAN_INTERVAL = timedelta(hours=12)
@@ -30,7 +29,7 @@ class Firmware(UpdateEntity):
     def __init__(self, entry):
         self.coordinator = entry.runtime_data
         self._attr_unique_id = f"{entry.entry_id}_firmware_update"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)})
+        self._attr_device_info = device_info(self.coordinator, "firmware")
 
     async def async_update(self):
         self._attr_available = False

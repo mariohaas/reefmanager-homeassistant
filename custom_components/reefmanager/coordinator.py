@@ -21,7 +21,7 @@ from .const import DOMAIN, CONF_KH_PORT, CONF_TEMP_PORT
 from .api import PUMP_HISTORY
 from .pumps import schedule
 from .diagnostics_data import level_status
-from .model import Ledger, day_start, select_temperature
+from .model import DoseLedger, daily_period, select_temperature
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ class ReefCoordinator(DataUpdateCoordinator):
         self.temperature_port = entry.data.get(CONF_TEMP_PORT)
         self.client = ReefClient(async_get_clientsession(hass), self.host)
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
-        self.ledger = Ledger()
+        self.ledger = DoseLedger()
         self.known_ports: dict[int, str] = {}
         self._dirty = False
         self._lock = asyncio.Lock()
@@ -53,7 +53,7 @@ class ReefCoordinator(DataUpdateCoordinator):
         if isinstance(saved, dict):
             if self.kh_port is not None and saved.get("ledger_port") == self.kh_port:
                 try:
-                    self.ledger = Ledger(saved["ledger"])
+                    self.ledger = DoseLedger(saved["ledger"])
                 except (KeyError, TypeError, ValueError):
                     _LOGGER.warning("Invalid stored consumption ledger; starting new accounting")
             self.known_ports = {int(k): str(v) for k, v in saved.get("ports", {}).items()}
@@ -112,14 +112,19 @@ class ReefCoordinator(DataUpdateCoordinator):
                 return self.data  # no duplicate requests if manually refreshed in the same minute
             self._last_minute = minute
             data = await self.client.read_all(ENDPOINTS + DIAGNOSTICS)
+            data["doses"] = {}
+            await self._pump_history(data, started, kh_only=True)
             await self.client.complete_status(data, data.get("overview") or {}, time.monotonic() + 12)
             await self._slow_data(data, started)
-            await self._pump_history(data, started)
-            self._pump_data(data)
+            await self._pump_history(data, started, kh_only=False)
             now = time.time()
+            local_now = dt_util.as_local(datetime.fromtimestamp(now, timezone.utc))
+            stamp, _ = self._doses.get(self.kh_port, (0, None))
+            if now - stamp >= 150:
+                data["doses"].pop(self.kh_port, None)
+            self._pump_data(data, local_now)
             data["temperature"] = select_temperature(data["temperature"], self.temperature_port)
             containers = data["containers"]
-            sample_at = data["times"].get("containers", now)
             if containers is not None:
                 for port, item in containers.items():
                     item["level_status"] = level_status(item)
@@ -128,23 +133,22 @@ class ReefCoordinator(DataUpdateCoordinator):
                         self.known_ports[port] = item["name"]
                         self._dirty = True
             kh = containers.get(self.kh_port) if containers is not None else None
-            # The user selects the KH port at setup. Do not count changes
-            # when the vessel's name changes (possible port reassignment).
-            if kh is not None and getattr(self, "_last_kh_name", kh["name"]) != kh["name"]:
-                self.ledger.observe(sample_at, None)
-            if kh is not None:
-                self._last_kh_name = kh["name"]
-            if self.kh_port is not None and self.ledger.observe(sample_at, kh):
-                self._dirty = True
+            # Account only device-confirmed doses, never also the container loss.
+            stamp, records = self._doses.get(self.kh_port, (0, None))
+            if records is not None and self.kh_port in data["doses"]:
+                local_sample = dt_util.as_local(datetime.fromtimestamp(stamp, timezone.utc))
+                if self.ledger.observe_history(stamp, local_sample, records):
+                    self._dirty = True
 
             for kind in ("ph", "temperature"):
                 history = data.get(f"{kind}_history")
                 last = history["latest"] if history else None
                 data[f"{kind}_history_fresh"] = (0 <= now-last[0] <= 1800) if last else None
             data["online"] = bool(data["http_ok"])
-            local_now = dt_util.as_local(datetime.fromtimestamp(now, timezone.utc))
-            data["today"] = self.ledger.period(day_start(local_now), now)
+            data["today"] = daily_period(data["amounts"].get(self.kh_port, {}), local_now)
             data["rolling"] = self.ledger.period(now - 86400, now)
+            if self.kh_port not in data["doses"] or data["today"]["value"] is None:
+                data["rolling"].update(value=None, complete=False)
             data["total"] = self.ledger.total
             data["last_dose"] = self.ledger.events[-1] if self.ledger.events else None
             data["kh_valid"] = kh is not None and kh.get("current") is not None
@@ -152,14 +156,17 @@ class ReefCoordinator(DataUpdateCoordinator):
                 await self._save()
             return data
 
-    async def _pump_history(self, data, started):
+    async def _pump_history(self, data, started, kh_only):
         ports = set(data.get("overview") or {}) | set(data.get("pump_status") or {})
-        data["doses"] = {}
+        if self.kh_port is not None:
+            ports.add(self.kh_port)
+        ports = {p for p in ports if (p == self.kh_port) == kh_only}
         for port in sorted(ports, key=lambda p: self._doses.get(p, (0,))[0]):
             stamp, records = self._doses.get(port, (0, None))
             endpoint = PUMP_HISTORY[port]
             key = endpoint[0]
-            if time.time() - stamp >= (290 if records is not None else 55) and time.time() - started < 20:
+            interval = 55 if port == self.kh_port or records is None else 290
+            if time.time() - stamp >= interval and time.time() - started < 20:
                 result = await self.client.read_all((endpoint,))
                 stamp, records = time.time(), result[key]
                 self._doses[port] = stamp, records
@@ -169,11 +176,10 @@ class ReefCoordinator(DataUpdateCoordinator):
                     self._dose_errors.pop(key, None)
             if key in self._dose_errors:
                 data["errors"][key] = self._dose_errors[key]
-            if records is not None and time.time() - stamp < 360:
+            if records is not None and time.time() - stamp < (150 if port == self.kh_port else 360):
                 data["doses"][port] = records
 
-    def _pump_data(self, data):
-        now = dt_util.now()
+    def _pump_data(self, data, now):
         data["plans"] = {}
         data["amounts"] = {}
         for port, row in (data.get("pump_status") or {}).items():

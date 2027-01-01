@@ -4,7 +4,7 @@
 """Pure parsing and accounting logic, independently testable without HA."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 import math
 from typing import Any
 
@@ -184,6 +184,146 @@ class Ledger:
         return {"value": observed if complete else None, "observed_ml": observed,
                 "complete": complete, "coverage_since": self.coverage_since}
 
+
+
+def daily_amount(row):
+    """Controller total, or both verified components if total is absent."""
+    total = number(row.get("total_ml"))
+    if total is not None and total >= 0:
+        return total
+    scheduled, manual = (number(row.get(key)) for key in ("scheduled_ml", "manual_ml"))
+    if scheduled is not None and manual is not None and min(scheduled, manual) >= 0:
+        return round(scheduled + manual, 4)
+    return None
+
+
+class DoseLedger(Ledger):
+    """Persist controller counter high-water marks and bounded increment times.
+
+    Legacy balances are retained, but the first history snapshot is a baseline,
+    not a dose: its overlap with previously recorded fill losses is unknowable.
+    """
+    def __init__(self, saved=None):
+        super().__init__(saved)
+        state = (saved or {}).get("dose_history")
+        self.sample_at = None
+        self.sample_day = None
+        self.watermarks = {}
+        self.first_day = None
+        if state is not None:
+            self.sample_at = float(state["sample_at"])
+            self.sample_day = date.fromisoformat(state["sample_day"])
+            self.first_day = date.fromisoformat(state["first_day"])
+            self.coverage_since = float(state["coverage_since"])
+            self.watermarks = {date.fromisoformat(k): float(v) for k, v in state["watermarks"].items()}
+            if not all(math.isfinite(v) and v >= 0 for v in
+                       [self.sample_at, self.coverage_since, *self.watermarks.values()]):
+                raise ValueError("Invalid dose history ledger")
+            # Legacy Ledger validates the event timestamps and amounts.
+            for event, original in zip(self.events, saved["events"]):
+                if "start" in original:
+                    start = number(original["start"])
+                    if start is None or not 0 <= start < event["ts"]:
+                        raise ValueError("Invalid dose interval")
+                    event["start"] = start
+
+    def dump(self):
+        result = super().dump()
+        if self.sample_at is not None:
+            result["dose_history"] = {
+                "sample_at": self.sample_at, "sample_day": self.sample_day.isoformat(),
+                "first_day": self.first_day.isoformat(), "coverage_since": self.coverage_since,
+                "watermarks": {k.isoformat(): v for k, v in self.watermarks.items()},
+            }
+        return result
+
+    def observe_history(self, stamp, local_sample, records):
+        """Count each increment once, even across a restart or missed poll."""
+        if records is None:
+            return False
+        today = local_sample.date()
+        if self.sample_at is not None and (stamp <= self.sample_at or today < self.sample_day):
+            return False
+        days = {date.fromisoformat(row["date"]): daily_amount(row) for row in records["days"]}
+        days = {d: v for d, v in days.items() if d <= today and v is not None}
+        if today not in days:
+            return False  # absence is not a recorded zero
+        if self.sample_at is None:
+            if self.events and stamp <= self.events[-1]["ts"]:
+                return False
+            # Never back-count a day whose doses may already be in the old ledger.
+            self.first_day = today
+            self.coverage_since = stamp
+            self.watermarks = {today: days[today]}
+        else:
+            previous = self.sample_at
+            elapsed_days = (today - self.sample_day).days
+            complete = elapsed_days < 7 and all(
+                self.sample_day + timedelta(days=i) in days for i in range(elapsed_days + 1)
+            )
+            increment = 0.0
+            interval_start = previous
+            for day, amount in sorted(days.items()):
+                if day < max(self.first_day, today - timedelta(days=7)):
+                    continue
+                old = self.watermarks.get(day)
+                if old is None:
+                    # An unseen date after the migration baseline has never
+                    # been counted, even if its record arrives late.
+                    if day <= self.sample_day:
+                        complete = False
+                        interval_start = min(interval_start, datetime.combine(
+                            day, datetime.min.time(), local_sample.tzinfo).timestamp())
+                    if day == self.first_day:
+                        self.watermarks[day] = amount
+                        continue
+                    old = 0.0
+                if amount < old:
+                    # Keep the high-water mark to prevent replay. A reset on
+                    # an active day invalidates timing until that day closes.
+                    if day >= self.sample_day:
+                        complete = False
+                    continue
+                if day < self.sample_day and amount != old:
+                    # Retroactive controller correction: count only the new
+                    # high-water increment but do not claim precise timing.
+                    complete = False
+                    interval_start = min(interval_start, datetime.combine(
+                        day, datetime.min.time(), local_sample.tzinfo).timestamp())
+                increment += amount - old
+                self.watermarks[day] = amount
+            increment = round(increment, 4)
+            if increment > 0:
+                self.total = round(self.total + increment, 4)
+                self.events.append({"ts": stamp, "start": interval_start, "ml": increment})
+            if not complete:
+                self.coverage_since = stamp
+        self.sample_at, self.sample_day = stamp, today
+        cutoff = today - timedelta(days=7)
+        self.watermarks = {d: v for d, v in self.watermarks.items() if d >= cutoff}
+        self.events = [e for e in self.events if e["ts"] >= stamp - HISTORY_SECONDS]
+        return True
+
+    def period(self, start, now):
+        # A daily counter tells us how much changed between reads, not when
+        # inside that interval. Never assign a boundary-straddling dose to
+        # either side of the rolling window by guesswork.
+        observed = round(sum(e["ml"] for e in self.events
+                             if start <= e.get("start", e["ts"]) and e["ts"] <= now), 4)
+        ambiguous = any(e.get("start", e["ts"]) < start < e["ts"] <= now for e in self.events)
+        complete = (self.sample_at is not None and self.coverage_since <= start
+                    and 0 <= now - self.sample_at <= MAX_INTERVAL and not ambiguous)
+        return {"value": observed if complete else None, "observed_ml": observed,
+                "complete": complete, "coverage_since": self.coverage_since,
+                "source": "dosing_history"}
+
+
+def daily_period(row, local_now):
+    """The device's calendar-day counter requires no local observation window."""
+    amount = daily_amount(row)
+    return {"value": amount, "observed_ml": amount, "complete": amount is not None,
+            "coverage_since": day_start(local_now) if amount is not None else None,
+            "source": "dosing_history"}
 
 def day_start(local_now: datetime) -> float:
     return local_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()

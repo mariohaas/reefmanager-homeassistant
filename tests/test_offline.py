@@ -82,6 +82,157 @@ class LedgerTests(unittest.TestCase):
             self.assertEqual(next_mid - model.day_start(day), hours*3600)
 
 
+class DoseLedgerTests(unittest.TestCase):
+    tz = ZoneInfo("Europe/Berlin")
+
+    def snapshot(self, ledger, when, **days):
+        local = datetime.fromisoformat(when).replace(tzinfo=self.tz)
+        rows = [{"date": date, "total_ml": amount} for date, amount in days.items()]
+        return ledger.observe_history(local.timestamp(), local, {"days": rows})
+
+    def test_manual_today_without_observation(self):
+        local = datetime(2027, 1, 1, 12, tzinfo=self.tz)
+        period = model.daily_period({"manual_ml": 5, "scheduled_ml": 0, "total_ml": 5}, local)
+        self.assertEqual(period["value"], 5)
+        self.assertTrue(period["complete"])
+        self.assertEqual(period["coverage_since"], model.day_start(local))
+        self.assertEqual(model.daily_period({"manual_ml": 5, "scheduled_ml": 0}, local)["value"], 5)
+        self.assertEqual(model.daily_period({"total_ml": 0}, local)["value"], 0)
+        self.assertIsNone(model.daily_period({"manual_ml": 5}, local)["value"])
+        self.assertIsNone(model.daily_period({}, local)["value"])
+
+    def test_migration_retains_legacy_total_no_double_count(self):
+        old = model.Ledger()
+        old.observe(1000, vessel(350))
+        old.observe(1060, vessel(345))
+        ledger = model.DoseLedger(old.dump())
+        self.snapshot(ledger, "2027-01-01T10:00", **{"2027-01-01": 5})
+        self.assertEqual(ledger.total, 5)
+        self.snapshot(ledger, "2027-01-01T10:01", **{"2027-01-01": 10})
+        self.assertEqual(ledger.total, 10)
+        restored = model.DoseLedger(json.loads(json.dumps(ledger.dump())))
+        self.assertEqual(restored.dump(), ledger.dump())
+        self.assertFalse(self.snapshot(restored, "2027-01-01T10:01", **{"2027-01-01": 10}))
+        self.snapshot(restored, "2027-01-01T10:02", **{"2027-01-01": 10})
+        self.assertEqual(restored.total, 10)
+        self.snapshot(restored, "2027-01-01T13:00", **{"2027-01-01": 15})
+        self.assertEqual(restored.total, 15)
+
+    def test_midnight_and_restart_recover_both_days(self):
+        ledger = model.DoseLedger()
+        self.snapshot(ledger, "2027-01-01T23:55", **{"2027-01-01": 5})
+        restored = model.DoseLedger(ledger.dump())
+        self.snapshot(restored, "2027-01-02T00:05", **{"2027-01-01": 8, "2027-01-02": 2})
+        self.assertEqual(restored.total, 5)
+        self.snapshot(restored, "2027-01-02T00:06", **{"2027-01-01": 8, "2027-01-02": 2})
+        self.assertEqual(restored.total, 5)
+        self.snapshot(restored, "2027-01-02T00:07", **{"2027-01-01": 8, "2027-01-02": 7})
+        self.assertEqual(restored.total, 10)
+
+    def test_rolling_boundary_no_guess_and_stale(self):
+        ledger = model.DoseLedger()
+        self.snapshot(ledger, "2027-01-01T09:00", **{"2027-01-01": 0})
+        self.snapshot(ledger, "2027-01-01T09:01", **{"2027-01-01": 5})
+        self.snapshot(ledger, "2027-01-02T09:00", **{"2027-01-01": 5, "2027-01-02": 0})
+        now = ledger.sample_at
+        self.assertEqual(ledger.period(now-86400, now)["value"], 5)
+        self.assertIsNone(ledger.period(now-86400+30, now)["value"])
+        self.assertEqual(ledger.period(now-86400+30, now)["observed_ml"], 0)
+        self.snapshot(ledger, "2027-01-02T09:01", **{"2027-01-01": 5, "2027-01-02": 0})
+        now = ledger.sample_at
+        self.assertEqual(ledger.period(now-86400, now)["value"], 0)
+        self.assertIsNone(ledger.period(now-86400, now+151)["value"])
+
+    def test_counter_reset_never_replays_previous_doses(self):
+        ledger = model.DoseLedger()
+        self.snapshot(ledger, "2027-01-01T10:00", **{"2027-01-01": 0})
+        self.snapshot(ledger, "2027-01-01T10:01", **{"2027-01-01": 5})
+        self.snapshot(ledger, "2027-01-01T10:02", **{"2027-01-01": 0})
+        restored = model.DoseLedger(ledger.dump())
+        self.snapshot(restored, "2027-01-01T10:03", **{"2027-01-01": 5})
+        self.assertEqual(restored.total, 5)
+        self.snapshot(restored, "2027-01-01T10:04", **{"2027-01-01": 7})
+        self.assertEqual(restored.total, 7)
+
+    def test_missing_day_and_out_of_order(self):
+        ledger = model.DoseLedger()
+        self.snapshot(ledger, "2027-01-01T10:00", **{"2027-01-01": 0})
+        self.assertFalse(self.snapshot(ledger, "2027-01-01T10:01", **{}))
+        self.snapshot(ledger, "2027-01-03T10:00", **{"2027-01-01": 5, "2027-01-03": 2})
+        self.assertEqual(ledger.total, 7)
+        self.assertIsNone(ledger.period(ledger.sample_at-86400, ledger.sample_at)["value"])
+        self.assertFalse(self.snapshot(ledger, "2027-01-02T10:00", **{"2027-01-02": 20}))
+        self.assertEqual(ledger.total, 7)
+        self.snapshot(ledger, "2027-01-03T10:01", **{"2027-01-01": 5, "2027-01-02": 20, "2027-01-03": 2})
+        self.assertEqual(ledger.total, 27)
+        self.snapshot(ledger, "2027-01-03T10:02", **{"2027-01-01": 5, "2027-01-02": 20, "2027-01-03": 2})
+        self.assertEqual(ledger.total, 27)
+
+    def test_rolling_is_86400_seconds_across_dst(self):
+        ledger = model.DoseLedger()
+        self.snapshot(ledger, "2026-03-28T12:00", **{"2026-03-28": 0})
+        self.snapshot(ledger, "2026-03-28T12:01", **{"2026-03-28": 5})
+        self.snapshot(ledger, "2026-03-29T13:00", **{"2026-03-28": 5, "2026-03-29": 0})
+        now = ledger.sample_at
+        self.assertEqual(ledger.period(now-86400, now)["value"], 5)
+
+
+class KHCoordinatorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_history_drives_today_and_total_without_container(self):
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from types import SimpleNamespace
+        tz = ZoneInfo("Europe/Berlin")
+        stamp = datetime(2027, 1, 1, 12, tzinfo=tz).timestamp()
+        dt = SimpleNamespace(as_local=lambda value: value.astimezone(tz))
+        with patch.dict(sys.modules, {
+            "homeassistant": MagicMock(),
+            "homeassistant.const": SimpleNamespace(CONF_HOST="host"),
+            "homeassistant.helpers": MagicMock(),
+            "homeassistant.helpers.aiohttp_client": SimpleNamespace(async_get_clientsession=MagicMock()),
+            "homeassistant.helpers.event": MagicMock(),
+            "homeassistant.helpers.storage": MagicMock(),
+            "homeassistant.helpers.update_coordinator": SimpleNamespace(DataUpdateCoordinator=object),
+            "homeassistant.util": SimpleNamespace(dt=dt),
+        }):
+            module = importlib.import_module("reefmanager.coordinator")
+        coordinator = object.__new__(module.ReefCoordinator)
+        coordinator._lock = asyncio.Lock()
+        coordinator._stopping = False
+        coordinator._last_minute = None
+        coordinator.data = None
+        coordinator.kh_port = 7
+        coordinator.temperature_port = None
+        coordinator.known_ports = {}
+        coordinator._dirty = False
+        coordinator._doses = {}
+        coordinator._dose_errors = {}
+        coordinator.ledger = model.DoseLedger()
+        coordinator._save = AsyncMock()
+        coordinator._slow_data = AsyncMock()
+        coordinator.client = SimpleNamespace(complete_status=AsyncMock())
+        amount = 5
+
+        async def read(group):
+            if group == (api.PUMP_HISTORY[7],):
+                return {"doses_7": {"days": [{"date": "2027-01-01",
+                    "total_ml": amount, "scheduled_ml": 0, "manual_ml": amount}]}, "errors": {}}
+            return {"overview": {}, "pump_status": {}, "errors": {}, "http_ok": ["overview"],
+                    "temperature": None, "containers": None, "times": {}}
+        coordinator.client.read_all = AsyncMock(side_effect=read)
+        with patch.object(module.time, "time", return_value=stamp):
+            result = await coordinator._async_update_data()
+        self.assertEqual(result["today"]["value"], 5)
+        self.assertEqual(result["amounts"][7]["manual_ml"], 5)
+        self.assertEqual(result["total"], 0)  # initial baseline
+        self.assertIsNone(result["rolling"]["value"])
+        amount = 10
+        with patch.object(module.time, "time", return_value=stamp+60):
+            result = await coordinator._async_update_data()
+        self.assertEqual(result["today"]["value"], 10)
+        self.assertEqual(result["total"], 5)
+        self.assertEqual(coordinator.client.read_all.await_args_list[1].args[0], (api.PUMP_HISTORY[7],))
+
+
 class ParserTests(unittest.TestCase):
     def test_synthetic_history(self):
         rows = [(1700000000,805,2500),(1700000600,806,2510),(1700001200,807,2520)]

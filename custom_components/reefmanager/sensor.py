@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Required Notice: Copyright 2026 mariohaas (https://github.com/mariohaas/reefmanager-homeassistant)
 # https://polyformproject.org/licenses/noncommercial/1.0.0
-"""Read-only measurements, vessel levels, and observed KH consumption."""
+"""Read-only measurements, vessel levels, and device-confirmed KH dosing."""
 from datetime import datetime, timezone
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
@@ -162,12 +162,13 @@ class ValueSensor(ReefEntity, SensorEntity):
             return {}
         if self.key in ("kh_dosierung_heute", "kh_dosierung_24h"):
             period = data["today" if self.key == "kh_dosierung_heute" else "rolling"]
-            return {"complete": period["complete"], "observed_ml": period["observed_ml"], "coverage_since": iso(period["coverage_since"])}
+            return {"complete": period["complete"], "observed_ml": period["observed_ml"], "coverage_since": iso(period["coverage_since"]), "source": period["source"]}
         if self.key == "kh_dosierung_gesamt":
             event = data["last_dose"]
-            return {"description": "Erfasster Verbrauch seit Installation; keine Schätzung bei Datenlücken",
+            return {"description": "Erfasster Verbrauch seit Installation; Altbestand plus bestätigte Dosieränderungen",
                     "last_dose_ml": event["ml"] if event else None,
-                    "last_dose_at": iso(event["ts"]) if event else None}
+                    "last_dose_at": iso(event["ts"]) if event else None,
+                    "last_dose_interval_start": iso(event.get("start")) if event else None}
         if self.key == "kh_fuellstand":
             item = (data["containers"] or {}).get(self.coordinator.kh_port)
             return {"port": self.coordinator.kh_port, "max_ml": item["max"], "configured_daily_ml": item["daily_dose"]} if item else {"port": self.coordinator.kh_port}

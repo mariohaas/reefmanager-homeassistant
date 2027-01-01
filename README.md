@@ -4,7 +4,11 @@
 
 Diese inoffizielle Home-Assistant-Integration liest pH-Wert, Temperatur, Kanisterfüllstände, Dosierpläne und die Dosierhistorie deines ReefManagers aus. Die Integration und ihre Dashboard-Karte dienen ausschließlich der Anzeige. Sie senden keine Steuerbefehle an das Gerät.
 
-## Update auf 0.5.0-beta.5
+## Update auf 0.5.0-beta.6
+
+Der KH-Tagesverbrauch stammt jetzt direkt aus der Dosierhistorie des Controllers (manuell und zeitgesteuert). Der bisherige Gesamtzähler und die Entitäts-IDs bleiben bei einem Update erhalten. Der erste gültige Historienabruf dient als Basis, damit bereits aus dem Füllstand erfasste Mengen nicht erneut gezählt werden. Die 24-h-Bilanz baut nach dem Wechsel einen neuen Beobachtungszeitraum auf.
+
+### Änderungen seit 0.5.0-beta.5
 
 Bei der Bedienung über Home Assistant wurden Abstürze des ReefManagers gemeldet. Ab dieser Version entfallen die Pumpensteuerung, Füllstandskorrektur und PIN-Anmeldung. Der Controller behält seine eigenen Zeitpläne und Pausen. Prüfe ihren aktuellen Stand direkt am Gerät.
 
@@ -19,7 +23,7 @@ Bei der Bedienung über Home Assistant wurden Abstürze des ReefManagers gemelde
 - pH-Messwert, Sondenspannung, ADC-Rohwert, Stabilität.
 - Wassertemperatur einer ausgewählten Temperaturregelung inkl. Sollwert, Heizung, Lüfter und Alarmstatus, soweit vom Gerät bereitgestellt.
 - pH- und Temperaturhistorie direkt aus dem Geräteprotokoll. Diagnoseentitäten und letzter protokollierter Messzeitpunkt.
-- Optionaler, aus dem ausgewählten KH-Kanister abgeleiteter Verbrauch: seit Installation, heute, rollierende 24 Stunden.
+- Optionaler, aus der Dosierhistorie des ausgewählten KH-Ports ermittelter Verbrauch: seit Installation, heute, rollierende 24 Stunden.
 - Geräte- und Netzwerkstatus, WLAN-Signalstärke, Firmware, ausgewählte UI-Diagnosefelder.
 
 ### Geräte und Untergeräte
@@ -38,7 +42,7 @@ Jeder Port erhält ein Untergerät für Dosierpumpe und Kanister. Der konfigurie
 ### Dosierpumpen
 
 - **Dosierzeitpunkte** zeigt die aktiven Uhrzeiten inklusive Minutenversatz. Die Attribute enthalten die Abstände bis zum jeweils folgenden Termin in Minuten, einschließlich des Übergangs zum Folgetag. **Nächste geplante Dosierung** berücksichtigt Pause und Sperre. Berechnung nach HA-Ortszeit, Gerät und HA müssen dieselbe Zeitzone nutzen. Eine Planung ist keine Ausführungsbestätigung.
-- **Dosierhistorie** zeigt das neueste Gerätedatum. Das Attribut `days` enthält bis zu sieben Tage mit Tagesmengen für Zeitplan, manuell und gesamt sowie den Stundenmarkierungen für ausgeführte und pausierte Termine. Die drei heutigen Mengen sind eigene Sensoren. Fehlende Tagesdaten bleiben unbekannt. Die Stundenmarkierung gibt keine exakte Startminute oder Einzelmenge an. Ein fehlender Eintrag belegt keinen Fehler. Die bisherige KH-Bilanz bleibt unverändert getrennt.
+- **Dosierhistorie** zeigt das neueste Gerätedatum. Das Attribut `days` enthält bis zu sieben Tage mit Tagesmengen für Zeitplan, manuell und gesamt sowie den Stundenmarkierungen für ausgeführte und pausierte Termine. Die drei heutigen Mengen sind eigene Sensoren. Fehlende Tagesdaten bleiben unbekannt. Die Stundenmarkierung gibt keine exakte Startminute oder Einzelmenge an. Ein fehlender Eintrag belegt keinen Fehler. Die KH-Bilanz verwendet dieselbe Gerätehistorie.
 
 ## Installation
 
@@ -100,25 +104,22 @@ Unter Einstellungen → Geräte & Dienste → ReefManager findest du die tatsäc
 | `current_ml` / `max_ml` | Restmenge / Kapazität laut ReefManager |
 | `configured_daily_ml` | **Soll**, geplante Tagesdosierung; kein Nachweis einer Ausführung |
 | `days_left` | Restlaufzeit laut ReefManager, keine eigene Prognose |
-| KH-Verbrauch gesamt | Summe beobachteter Abnahmen des ausgewählten KH-Kanisters |
-| KH-Verbrauch heute / 24h | Summe für lokalen Kalendertag bzw. letzte 86.400 Sekunden; unbekannt bei unvollständiger Erfassung |
-| `observed_ml` | Bei unvollständigem Zeitraum trotzdem beobachtete Abnahmen, kein vollständiger Verbrauch |
+| KH-Verbrauch gesamt | Gespeicherter Altbestand plus bestätigte Zählerzuwächse am KH-Port |
+| KH-Verbrauch heute / 24h | Gerätetageswert bzw. bestätigte Zählerzuwächse der letzten 86.400 Sekunden; unbekannt bei unvollständiger Erfassung |
+| `observed_ml` | Bei unvollständigem Zeitraum sicher zuordenbare erfasste Menge, kein vollständiger Verbrauch |
 | Letzter Protokollzeitpunkt | Zeitstempel aus dem binären Gerätehistorienformat |
 | Verfügbarkeit | Mindestens eine direkte HTTP-Antwort mit Status 200; einzelne Felder können trotzdem ungültig sein |
 | Alarmgrenze / Alarmstatus (API) | Gerätefeld; nicht unabhängig verifizierte Codes oder Einheiten werden nicht umgedeutet |
 
 ### KH-Verbrauch: Grenzen
 
-Die Gerätehistorie liefert Tagesmengen und Stundenmarkierungen. Die bisherige KH-Verbrauchserfassung ist weiterhin eine **Ableitung aus gemeldeten Restmengen**, keine bestätigte Dosiermenge.
+Die Gerätehistorie liefert Tagesmengen und Stundenmarkierungen, aber keine exakten Einzelmengen mit Zeitstempel.
 
-- Sinkt der gemeldete Füllstand zwischen gültigen Abfragen, wird die Differenz addiert. Bleibt er gleich, wird nichts addiert.
-- Steigt der Füllstand (Nachfüllen), zählt das nicht als negative Dosierung.
-- Manuelle Abwärtskorrekturen am Gerät können als Verbrauch erscheinen. Wird zwischen zwei Abfragen gleichzeitig nachgefüllt und dosiert, ist die Dosierung nicht eindeutig rekonstruierbar.
-- Dosierung während Verbindungsunterbrechung, Neustart oder Erfassungslücke wird nicht geschätzt.
-- Bei ungültigem Füllstand oder Kapazitätswechsel beginnt ein neuer gültiger Beobachtungsabschnitt.
-- Tages- und 24-h-Summen sind erst bei durchgängiger Erfassung verfügbar; ein beobachteter Teilwert wird als Attribut angeboten.
-- Die Zuordnung zum Tag erfolgt nach dem Zeitpunkt der API-Abfrage, nicht dem tatsächlichen Dosierzeitpunkt. Die Bilanz wird lokal in Home Assistant gespeichert (UTC-Zeitstempel, Tagesgrenze nach HA-Zeitzone).
-- Bei pausierter Dosierung können Sollmengen weiterhin angezeigt werden. Maßgeblich für den abgeleiteten Verbrauch ist allein die beobachtete Füllstandsänderung.
+- Heute: gemeldete Gesamtdosierung des lokalen Kalendertags (HA und Gerät müssen dieselbe Zeitzone verwenden). Fehlt der Tagesdatensatz, bleibt der Wert unbekannt; ein expliziter Nullwert wird als 0 angezeigt.
+- Gesamt: gespeicherter Altbestand plus positive Änderungen der Tageszähler. Die erste Abfrage nach dem Wechsel wird nicht nachgezählt, da die Überlappung mit den alten Füllstandsdifferenzen unbekannt ist. Befüllung und Füllstandskorrektur werden nicht als Dosierung gezählt.
+- Zählerstände werden lokal gespeichert. Wiederholte Daten und Neustarts zählen nicht doppelt. Sind die betreffenden Tageswerte noch vorhanden, können Zuwächse während einer Unterbrechung berücksichtigt werden. Fehlende Tage oder Zählerrückgänge lassen keine lückenlose Bilanz zu. Bei Rückgängen bleibt der bisherige Höchststand erhalten; neue Mengen werden erst oberhalb dieses Standes gezählt.
+- 24 Stunden: bestätigte Zuwächse werden dem Intervall zwischen zwei Historienabfragen zugeordnet. Überschneidet ein dosiertes Intervall die 24-h-Grenze oder fehlt ein Teil der Erfassung, bleibt der Wert unbekannt. Das Attribut `observed_ml` enthält den sicher zuordenbaren Teilwert. Der Zeitstempel der letzten erfassten Dosierung bezeichnet den Abruf, nicht die tatsächliche Dosierminute.
+- Die KH-Historie wird bevorzugt im Minutentakt abgefragt, andere Pumpenhistorien etwa alle fünf Minuten.
 
 Nicht als alleinige Grundlage für automatische Dosierung oder sicherheitskritische Entscheidungen verwenden.
 
@@ -134,7 +135,7 @@ Nur diese HTTP-GET-Endpunkte werden abgefragt:
 | `/api/name` | 60 s |
 | `/api/network/status` | 60 s |
 | `/api/pumps/overview`, `/api/pump/status?port=…` | 60 s |
-| `/api/pump/getHistory?port=…` | etwa 5 min je Pumpe |
+| `/api/pump/getHistory?port=…` | KH ca. 1 min, sonst ca. 5 min je Pumpe |
 | `/api/system/health`, `/api/logs` | 5 min |
 | `/api/ph/history.bin` | 10 min |
 | `/api/temperature/history.bin` | 10 min |

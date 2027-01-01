@@ -48,6 +48,13 @@ class PumpControls:
         self.pending = {}
         self.lock = asyncio.Lock()
 
+    def amount(self, port):
+        intent = self.pending.get(port)
+        if intent and self.clock() < intent[2]:
+            return intent[1]
+        self.pending.pop(port, None)
+        return 0
+
     def prepare(self, pump: Pump, ml: float):
         self.pending.pop(pump.port, None)
         if self.lock.locked():

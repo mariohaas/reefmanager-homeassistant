@@ -243,6 +243,24 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.now = 0
         self.ui = controls.PumpControls(self.device, lambda: self.now)
 
+    async def test_concurrent_clicks(self):
+        self.ui.prepare(self.pump, 2)
+        self.assertEqual(self.ui.amount(0), 2)
+        results = await asyncio.gather(self.ui.dose_now(0), self.ui.dose_now(0), return_exceptions=True)
+        self.assertEqual(sum(isinstance(r, ValueError) for r in results), 1)
+        self.assertEqual(self.ui.amount(0), 0)
+        self.device.dose.assert_awaited_once_with(0, 2)
+
+    async def test_expire_during_read(self):
+        def slow_read(port):
+            self.now += 61
+            return self.pump
+        self.device.read_pump.side_effect = slow_read
+        self.ui.prepare(self.pump, 2)
+        with self.assertRaises(ValueError):
+            await self.ui.dose_now(0)
+        self.device.dose.assert_not_called()
+
     async def test_one_shot(self):
         self.ui.prepare(self.pump, 2.5)
         self.device.dose.assert_not_called()

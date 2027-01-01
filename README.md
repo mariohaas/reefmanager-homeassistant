@@ -2,9 +2,15 @@
 
 [![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue)](LICENSE)
 
-Mit dieser inoffiziellen Integration überwachst du pH-Wert, Temperatur und Kanisterfüllstände direkt in Home Assistant. Du kannst einzelne Dosierpumpen pausieren, wieder freigeben, eine Menge in mL manuell dosieren und Füllstände korrigieren. Die optionale Dashboard-Karte führt zu den jeweiligen Untergeräten.
+Diese inoffizielle Home-Assistant-Integration liest pH-Wert, Temperatur, Kanisterfüllstände, Dosierpläne und die Dosierhistorie deines ReefManagers aus. Die Integration und ihre Dashboard-Karte dienen ausschließlich der Anzeige. Sie senden keine Steuerbefehle an das Gerät.
 
-> **Beta (0.5.0-beta.4):** Die API und der private Vorläufer wurden mit ReefManager-Firmware `4.3.8s_BLE` und Home Assistant `2026.12.4` erprobt. Die verallgemeinerte öffentliche Fassung ist offline getestet, aber noch nicht an weiteren Geräten oder in einer separaten Home-Assistant-Testinstanz praktisch geprüft. Andere Firmwareversionen sind nicht bestätigt.
+## Update auf 0.5.0-beta.5
+
+Bei der Bedienung über Home Assistant wurden Abstürze des ReefManagers gemeldet. Ab dieser Version entfallen die Pumpensteuerung, Füllstandskorrektur und PIN-Anmeldung. Der Controller behält seine eigenen Zeitpläne und Pausen. Prüfe ihren aktuellen Stand direkt am Gerät.
+
+1. Deaktiviere Automationen, die bisher ReefManager-Aktionen auslösen. Aktualisiere die Integration über HACS oder ersetze den vollständigen Integrationsordner.
+2. Starte Home Assistant neu. Behalte den bestehenden Konfigurationseintrag. Beim Laden entfernt die Integration die bisherigen Bedienelemente und die gespeicherte PIN aus dem Eintrag. Die PIN am Gerät bleibt unverändert.
+3. Entferne Verweise auf die bisherigen Bedienelemente aus eigenen Dashboards und Automationen. Die Sensoren und Untergeräte behalten ihre bisherigen Kennungen.
 
 ## Funktionen
 
@@ -22,29 +28,17 @@ Der ReefManager bleibt als Hauptgerät mit Verbindungsstatus erhalten. Unter Ger
 
 Jeder Port erhält ein Untergerät für Dosierpumpe und Kanister. Der konfigurierte KH-Port enthält außerdem die bisherige KH-Bilanz. Kanister ohne Pumpe erscheinen separat. Die Zuordnung verwendet stabile Portnummern. Die bisherigen Unique IDs und der Konfigurationseintrag bleiben erhalten. Bitte die Integration beim Update nicht löschen. Prüfe Automationen, die das gesamte Hauptgerät als Ziel verwenden, da die zugehörigen Entitäten jetzt auf Untergeräte verteilt sind.
 
-### Geräteaktionen und Diagnose
+### Diagnose
 
-- Aktiviere bei Bedarf je Kanister die deaktivierte Zahlenentität „Füllstand korrigieren“. Die Eingabe ist die absolute Restmenge in mL. Sie wird direkt nach Prüfung des bisherigen Werts mit `set_level` geschrieben und zurückgelesen. Eine Korrektur startet keine Pumpe. Bei KH entsteht eine Erfassungslücke, damit die Korrektur nicht als Verbrauch erscheint.
 - Die Füllstandswarnung entspricht der Geräteoberfläche. Leer bis 0,1 mL, kritisch bei aktivierter und erreichter Alarmgrenze, niedrig bis 20 %. Eine Füllstandswarnung fasst diese Zustände zusammen.
 - Die Anzahl aktiver Zeitpunkte bleibt auch bei pausierten Programmen positiv. „Pumpenstörung“ zeigt das Gerätefeld `crashDetected`.
 - „Gefilterte Protokolleinträge“ zählt erkannte Hinweise im aktuellen Gerätespeicher. Das Attribut `entries` enthält maximal 50 Hinweise mit Gerätezeit, Typ und gegebenenfalls Port. „Wegen Pause übersprungen“ zählt die pausierten Stunden der bis zu sieben gespeicherten Tage aus der Pumpenhistorie. Diese Auswertung bleibt unabhängig vom Zugriff auf das allgemeine Log. Logrotation kann die Zähler reduzieren. Fehlerstichwörter sind Hinweise, keine bestätigten Dosierfehler. Rohtexte werden verworfen.
 - „Firmware (Herstellerabfrage)“ ist standardmäßig deaktiviert. Aktivierung ruft alle zwölf Stunden das öffentliche Verzeichnis auf reefmanager.eu auf. Die Prüfung vergleicht nur stabile Versionen der Reihe `s_BLE`. Keine Firmwareinstallation.
+
 ### Dosierpumpen
 
-Die manuelle Dosierung und die Pausensteuerung sind standardmäßig sichtbar. Vom Nutzer deaktivierte Entitäten bleiben deaktiviert. Die neuen Funktionen wurden mit simulierten Antworten getestet. Prüfe vor dem ersten Einsatz die Zuordnung von Pumpe, Port und Kanister.
-
-- **Pausenende wählen** merkt den Zeitpunkt vor. Erst **Pause starten** sendet ihn an das Gerät. Der ReefManager beendet die Pause selbst. **Pause beenden** setzt das Pausenende sofort zurück. Die Integration liest den Wert nach dem Schreiben erneut aus. Eine Pause betrifft den Zeitplan und ist kein Not-Aus für einen laufenden Motor.
-- **Manuelle Dosiermenge** nimmt mL in 0,1-mL-Schritten entgegen. Erst **Jetzt dosieren** startet die gezielte Dosierung. Die Eingabe gilt 60 Sekunden und wird durch Eingabe von 0, beim ersten Versuch oder beim Neuladen verworfen. Die manuelle Aktion erfordert einen passenden Kanister mit ausreichendem Restvolumen, eindeutige Statusdaten und eine nicht pausierte, störungsfreie, stehende Pumpe. Die Restmenge ist keine Empfehlung für eine verträgliche Dosierung. Bei fehlender Bestätigung zuerst am Gerät prüfen. Es erfolgt keine automatische Wiederholung.
 - **Dosierzeitpunkte** zeigt die aktiven Uhrzeiten inklusive Minutenversatz. Die Attribute enthalten die Abstände bis zum jeweils folgenden Termin in Minuten, einschließlich des Übergangs zum Folgetag. **Nächste geplante Dosierung** berücksichtigt Pause und Sperre. Berechnung nach HA-Ortszeit, Gerät und HA müssen dieselbe Zeitzone nutzen. Eine Planung ist keine Ausführungsbestätigung.
 - **Dosierhistorie** zeigt das neueste Gerätedatum. Das Attribut `days` enthält bis zu sieben Tage mit Tagesmengen für Zeitplan, manuell und gesamt sowie den Stundenmarkierungen für ausgeführte und pausierte Termine. Die drei heutigen Mengen sind eigene Sensoren. Fehlende Tagesdaten bleiben unbekannt. Die Stundenmarkierung gibt keine exakte Startminute oder Einzelmenge an. Ein fehlender Eintrag belegt keinen Fehler. Die bisherige KH-Bilanz bleibt unverändert getrennt.
-
-## Anmeldung bei PIN-Schutz
-
-Bei einer bestehenden Installation öffnest du **Einstellungen → Geräte & Dienste → ReefManager → ⋮ → Neu konfigurieren**. Gib dort die vierstellige Geräte-PIN ein. Bei der Ersteinrichtung steht das Feld direkt unter der IP-Adresse. Ohne PIN-Schutz bleibt es leer.
-
-Home Assistant speichert die PIN im Konfigurationseintrag. Verwende die Integration nur in einem vertrauenswürdigen lokalen Netz. Der Controller verwendet unverschlüsseltes HTTP. Die PIN wird weder in Entitätsattributen noch in der Dashboard-Karte angezeigt. Die Option zum Entfernen löscht nur die in Home Assistant hinterlegte PIN.
-
-Bei **HTTP 401** prüfe die Anmeldung. Auch bei funktionierenden Messwerten können das Gerätelog und Schreibaktionen geschützt sein. Eine abgelehnte Aktion wird nicht automatisch wiederholt. Bei unklarer Rückmeldung vor einem weiteren Dosierauftrag den Gerätezustand prüfen.
 
 ## Installation
 
@@ -119,7 +113,7 @@ Die Gerätehistorie liefert Tagesmengen und Stundenmarkierungen. Die bisherige K
 
 - Sinkt der gemeldete Füllstand zwischen gültigen Abfragen, wird die Differenz addiert. Bleibt er gleich, wird nichts addiert.
 - Steigt der Füllstand (Nachfüllen), zählt das nicht als negative Dosierung.
-- Abwärtskorrekturen außerhalb der Integration können als Verbrauch erscheinen. Wird zwischen zwei Abfragen gleichzeitig nachgefüllt und dosiert, ist die Dosierung nicht eindeutig rekonstruierbar.
+- Manuelle Abwärtskorrekturen am Gerät können als Verbrauch erscheinen. Wird zwischen zwei Abfragen gleichzeitig nachgefüllt und dosiert, ist die Dosierung nicht eindeutig rekonstruierbar.
 - Dosierung während Verbindungsunterbrechung, Neustart oder Erfassungslücke wird nicht geschätzt.
 - Bei ungültigem Füllstand oder Kapazitätswechsel beginnt ein neuer gültiger Beobachtungsabschnitt.
 - Tages- und 24-h-Summen sind erst bei durchgängiger Erfassung verfügbar; ein beobachteter Teilwert wird als Attribut angeboten.
@@ -139,16 +133,14 @@ Nur diese HTTP-GET-Endpunkte werden abgefragt:
 | `/api/temperature/status` | 60 s |
 | `/api/name` | 60 s |
 | `/api/network/status` | 60 s |
-| `/api/pumps/overview`, `/api/pump/status?port=…` | 60 s und vor Aktionen |
+| `/api/pumps/overview`, `/api/pump/status?port=…` | 60 s |
 | `/api/pump/getHistory?port=…` | etwa 5 min je Pumpe |
-| `/api/pump/setPause`, `/api/pump/startDoseAmount` | nur auf ausdrückliche Bedienung |
 | `/api/system/health`, `/api/logs` | 5 min |
-| `/api/containers/action` | nur manuelle Füllstandskorrektur |
 | `/api/ph/history.bin` | 10 min |
 | `/api/temperature/history.bin` | 10 min |
 | `/api/ui/config` | 60 min |
 
-Bei hinterlegter PIN prüft die Integration vor dem Logabruf und vor Schreibaktionen die Sitzung über `/api/auth/status`. Bei Bedarf meldet sie sich über `/api/auth/login` an. Weiterleitungen sind deaktiviert. Nach abgelehnter PIN wird kein weiterer automatischer Anmeldeversuch in dieser Instanz unternommen. Fehlende oder ungültige Messwerte bleiben unbekannt bzw. nicht verfügbar. Zugangsdaten, PINs, WLAN-SSID und MAC-Adressen werden nicht in Entitäten übernommen. Die Netzwerkdiagnose enthält lokale IP und Hostname; bei Fehlerberichten unbedingt anonymisieren.
+Der ReefManager wird ausschließlich über HTTP GET abgefragt. Bei HTTP 401 oder 403 setzt die Integration die Abfrage des betroffenen Endpunkts bis zum Neuladen aus. Geschützte Daten wie das Gerätelog können dadurch fehlen. Die Pumpenhistorie wird separat abgerufen. Fehlende oder ungültige Messwerte bleiben unbekannt bzw. nicht verfügbar. Zugangsdaten, PINs, WLAN-SSID und MAC-Adressen werden nicht in Entitäten übernommen. Die Netzwerkdiagnose enthält lokale IP und Hostname; bei Fehlerberichten unbedingt anonymisieren.
 
 Das beobachtete Geräteprotokoll nutzt 8-Byte-Datensätze (Little Endian: Unix-Zeitstempel uint32, pH × 100 uint16, Temperatur × 100 uint16). Der Verlauf ist geräteseitig typischerweise ungefähr zehnminütlich und zeitlich begrenzt.
 

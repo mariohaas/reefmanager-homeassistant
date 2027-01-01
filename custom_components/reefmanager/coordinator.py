@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import logging
 import time
 
-from homeassistant.const import CONF_HOST, CONF_PASSWORD
+from homeassistant.const import CONF_HOST
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_utc_time_change
 from homeassistant.helpers.storage import Store
@@ -18,9 +18,8 @@ from homeassistant.util import dt as dt_util
 
 from .api import ReefClient, ENDPOINTS, DIAGNOSTICS, SYSTEM, SLOW_HISTORY, SLOW_UI
 from .const import DOMAIN, CONF_KH_PORT, CONF_TEMP_PORT
-from .api import PUMP_HISTORY, PUMP_OVERVIEW
-from .controls import PumpControls
-from .pumps import pump_state, schedule
+from .api import PUMP_HISTORY
+from .pumps import schedule
 from .diagnostics_data import level_status
 from .model import Ledger, day_start, select_temperature
 
@@ -35,14 +34,12 @@ class ReefCoordinator(DataUpdateCoordinator):
         self.host = entry.data[CONF_HOST]
         self.kh_port = entry.data.get(CONF_KH_PORT)
         self.temperature_port = entry.data.get(CONF_TEMP_PORT)
-        self.client = ReefClient(async_get_clientsession(hass), self.host, entry.data.get(CONF_PASSWORD))
+        self.client = ReefClient(async_get_clientsession(hass), self.host)
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self.ledger = Ledger()
         self.known_ports: dict[int, str] = {}
         self._dirty = False
         self._lock = asyncio.Lock()
-        self.controls = PumpControls(self)
-        self.controls.lock = self._lock
         self._doses = {}
         self._dose_errors = {}
         self._last_minute = None
@@ -155,33 +152,6 @@ class ReefCoordinator(DataUpdateCoordinator):
                 await self._save()
             return data
 
-    async def correct_level(self, port, expected, value):
-        from .model import number
-        if number(value) is None or not 0 <= value <= expected["max"]:
-            raise ValueError("Ungültiger Füllstand")
-        if self._stopping or self._lock.locked():
-            raise ValueError("Gerät beschäftigt")
-        async with self._lock:
-            self.controls.pending.pop(port, None)
-            actual = await self.client.container(port)
-            if any(actual[key] != expected[key] for key in ("name", "current", "max")):
-                raise ValueError("Kanisterdaten geändert, bitte erneut prüfen")
-            if actual["current"] == value:
-                return
-            # A correction or an ambiguous timeout must not be counted as KH loss.
-            if port == self.kh_port:
-                self.ledger.observe(time.time(), None)
-            updated = await self.client.set_remaining(port, value)
-            updated["level_status"] = level_status(updated)
-            updated["warning"] = updated["level_status"] != "Bereit" if updated["level_status"] else None
-            self.data["containers"][port] = updated
-            self._pump_data(self.data)
-            if port == self.kh_port:
-                self.ledger.observe(time.time(), updated)
-                for key in ("today", "rolling"):
-                    self.data[key] = dict(self.data[key], value=None, complete=False)
-            self.async_update_listeners()
-
     async def _pump_history(self, data, started):
         ports = set(data.get("overview") or {}) | set(data.get("pump_status") or {})
         data["doses"] = {}
@@ -204,55 +174,16 @@ class ReefCoordinator(DataUpdateCoordinator):
 
     def _pump_data(self, data):
         now = dt_util.now()
-        data["pumps"] = {}
         data["plans"] = {}
         data["amounts"] = {}
         for port, row in (data.get("pump_status") or {}).items():
-            vessel = (data.get("containers") or {}).get(port)
             summary = (data.get("overview") or {}).get(port) or {}
             records = data["doses"].get(port, {})
             if summary.get("crash") is True or records.get("crash") is True:
                 row = dict(row, crash=True)
             elif row["crash"] is None:
                 row = dict(row, crash=summary.get("crash"))
-            pump = pump_state(port, row, vessel, summary, now)
-            if pump:
-                data["pumps"][port] = pump
             data["plans"][port] = schedule(row, now)
         for port, records in data["doses"].items():
             data["amounts"][port] = next(
                 (d for d in records.get("days", []) if d["date"] == now.date().isoformat()), {})
-        for port, intent in list(self.controls.pending.items()):
-            if intent[0] != data["pumps"].get(port):
-                self.controls.pending.pop(port, None)
-
-    async def read_pump(self, port):
-        if self._stopping:
-            raise ValueError("Integration wird beendet")
-        state = await self.client.read_all((ENDPOINTS[1], PUMP_OVERVIEW))
-        await self.client.complete_status(state, [port], time.monotonic() + 6)
-        row = (state.get("pump_status") or {}).get(port)
-        overview = (state.get("overview") or {}).get(port)
-        if not row or not overview or overview["name"] != row["name"]:
-            raise ValueError("Pumpenstatus nicht bestätigt")
-        current = pump_state(port, row, (state.get("containers") or {}).get(port), overview, dt_util.now())
-        if not current:
-            raise ValueError("Pumpenstatus fehlt")
-        return current
-
-    async def set_paused(self, port, until):
-        await self.client.set_paused(port, until)
-        result = {"errors": {}}
-        await self.client.complete_status(result, [port], time.monotonic() + 6)
-        rows = dict(self.data.get("pump_status") or {})
-        rows.pop(port, None)
-        rows.update(result["pump_status"] or {})
-        self.data["pump_status"] = rows
-        self._pump_data(self.data)
-        pump = self.data["pumps"].get(port)
-        if not pump or pump.until != until:
-            raise ValueError("Pausenende nicht bestätigt. Bitte am Gerät prüfen.")
-
-    async def dose(self, port, ml):
-        self._doses.pop(port, None)
-        await self.client.dose(port, ml)

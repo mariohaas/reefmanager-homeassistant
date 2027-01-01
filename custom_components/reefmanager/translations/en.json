@@ -3,10 +3,9 @@
     "step": {
       "user": {
         "title": "Connect ReefManager",
-        "description": "Monitor water parameters and container levels, control dosing pumps and correct levels. If PIN protection is enabled, enter the four-digit device PIN. Local HTTP traffic is unencrypted.",
+        "description": "Enter the local IPv4 address. This read-only integration displays water parameters, container levels and dosing data. It sends no device commands and requires no PIN.",
         "data": {
-          "host": "IP address",
-          "password": "Device PIN (optional)"
+          "host": "IP address"
         }
       },
       "ports": {
@@ -16,29 +15,14 @@
           "kh_port": "KH container (optional)",
           "temperature_port": "Temperature control (optional)"
         }
-      },
-      "reconfigure": {
-        "title": "ReefManager login",
-        "description": "Enter the four-digit device PIN. Home Assistant stores it in the config entry and sends it over unencrypted local HTTP. Removing it here leaves the device PIN unchanged.",
-        "data": {
-          "password": "Device PIN (optional)",
-          "remove_pin": "Remove PIN from Home Assistant"
-        }
       }
     },
     "error": {
       "invalid_host": "Enter a private local IPv4 address.",
-      "cannot_connect": "No supported measurement or container endpoint returned valid data.",
-      "pin_format": "Enter four digits.",
-      "invalid_auth": "Login rejected. Check the device PIN.",
-      "locked": "Device login is temporarily locked.",
-      "auth_disabled": "PIN protection is disabled. Leave the PIN blank.",
-      "auth_unavailable": "Unable to confirm login.",
-      "choose_pin": "Enter the PIN or select removal."
+      "cannot_connect": "No supported measurement or container endpoint returned valid data."
     },
     "abort": {
-      "already_configured": "This ReefManager is already configured.",
-      "reconfigure_successful": "Login settings updated."
+      "already_configured": "This ReefManager is already configured."
     }
   }
 }

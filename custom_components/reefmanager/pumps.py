@@ -4,7 +4,6 @@
 """ReefManager schedule, pause and seven-day controller history."""
 from datetime import datetime, timedelta, timezone
 
-from .controls import Pump
 from .model import number, safe_text
 
 
@@ -40,26 +39,10 @@ def status(data):
             slots = None
         result[port] = {
             "name": safe_text(row.get("name")), "until": until, "running": flag(row.get("isDosing")),
-            "busy": any(flag(row.get(k)) is True for k in ("isRunning", "isCalibrating")),
             "crash": flag(row.get("crashDetected")), "daily": number(row.get("totalDailyDose")),
             "slots": sorted(set(slots)) if slots is not None else None,
         }
     return result
-
-
-def pump_state(port, row, vessel, overview, now):
-    if not row or not row["name"] or row["until"] is None:
-        return None
-    vessel = vessel or {}
-    overview = overview or {}
-    # Reject conflicting identities and require explicit idle and safe indications.
-    consistent = vessel.get("name") == row["name"] == overview.get("name")
-    running = row["running"] if row["running"] is not None else overview.get("running")
-    crash = row["crash"] if row["crash"] is not None else overview.get("crash")
-    blocked = (row["busy"] or not consistent or running is not False or crash is not False
-               or overview.get("running") is True or overview.get("crash") is True)
-    return Pump(port, row["name"], vessel.get("max"), vessel.get("current"),
-                row["until"] > now.timestamp(), vessel.get("max"), row["until"], blocked)
 
 
 def schedule(row, now):

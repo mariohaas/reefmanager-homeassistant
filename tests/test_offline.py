@@ -193,5 +193,347 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(result["ph"]["ph"], 7.8)
 
 
+journal = importlib.import_module("reefmanager.journal")
+controls = importlib.import_module("reefmanager.controls")
+
+
+class JournalTests(unittest.TestCase):
+    def setUp(self):
+        self.log = journal.LevelJournal()
+        self.names = {0: "KH", 1: "Ca"}
+
+    def sample(self, ts, kh, ca=7, capacity=500):
+        self.log.observe(ts, {0: dict(vessel(kh, capacity), name="KH"),
+                              1: dict(vessel(ca), name="Ca")}, self.names)
+
+    def test_signed_changes_and_duplicate(self):
+        self.sample(100, 8)
+        self.sample(160, 6, 9)
+        self.sample(160, 1, 9)
+        self.sample(220, 6, 9)
+        self.assertEqual(self.log.history, {0: [[100, 160, -2]], 1: [[100, 160, 2]]})
+
+    def test_gaps_and_capacity(self):
+        self.sample(100, 8)
+        self.sample(400, 6)
+        self.sample(460, None)
+        self.sample(520, 3)
+        self.sample(580, 2, capacity=200)
+        self.log.observe(640, None, self.names)
+        self.sample(700, 1)
+        self.assertFalse(self.log.history)
+
+    def test_limit_restart_and_rename(self):
+        for i in range(40):
+            self.sample(100+i*60, 100-i)
+        self.log = journal.LevelJournal(json.loads(json.dumps(self.log.dump())))
+        self.sample(2500, 7)
+        self.assertEqual(len(self.log.history[0]), 25)
+        self.assertEqual(self.log.history[0][-1], [2380, 2440, -1])
+        self.log.observe(2560, {0: dict(vessel(6), name="Mg")}, self.names)
+        self.assertFalse(self.log.history)
+
+
+class ControlTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from unittest.mock import AsyncMock
+        self.device = AsyncMock(spec=controls.PumpAdapter)
+        self.pump = controls.Pump(0, "KH", 500, 12, False, 5)
+        self.device.read_pump.return_value = self.pump
+        self.now = 0
+        self.ui = controls.PumpControls(self.device, lambda: self.now)
+
+    async def test_concurrent_clicks(self):
+        self.ui.prepare(self.pump, 2)
+        self.assertEqual(self.ui.amount(0), 2)
+        results = await asyncio.gather(self.ui.dose_now(0), self.ui.dose_now(0), return_exceptions=True)
+        self.assertEqual(sum(isinstance(r, ValueError) for r in results), 1)
+        self.assertEqual(self.ui.amount(0), 0)
+        self.device.dose.assert_awaited_once_with(0, 2)
+
+    async def test_expire_during_read(self):
+        def slow_read(port):
+            self.now += 61
+            return self.pump
+        self.device.read_pump.side_effect = slow_read
+        self.ui.prepare(self.pump, 2)
+        with self.assertRaises(ValueError):
+            await self.ui.dose_now(0)
+        self.device.dose.assert_not_called()
+
+    async def test_one_shot(self):
+        self.ui.prepare(self.pump, 2.5)
+        self.device.dose.assert_not_called()
+        await self.ui.dose_now(0)
+        with self.assertRaises(ValueError):
+            await self.ui.dose_now(0)
+        self.device.dose.assert_awaited_once_with(0, 2.5)
+
+    async def test_invalid_and_expired(self):
+        for ml in (0, -1, True, 6, float("nan"), float("inf"), "2"):
+            with self.assertRaises(ValueError):
+                self.ui.prepare(self.pump, ml)
+        self.ui.prepare(self.pump, 1)
+        self.now = 60
+        with self.assertRaises(ValueError):
+            await self.ui.dose_now(0)
+        self.device.dose.assert_not_called()
+
+    async def test_stale_and_paused(self):
+        from dataclasses import replace
+        self.ui.prepare(self.pump, 1)
+        self.device.read_pump.return_value = replace(self.pump, name="Mg")
+        with self.assertRaises(ValueError):
+            await self.ui.dose_now(0)
+        for pump in (replace(self.pump, paused=True), replace(self.pump, remaining=0.5)):
+            with self.assertRaises(ValueError):
+                self.ui.prepare(pump, 1)
+        self.device.dose.assert_not_called()
+
+    async def test_timeout_no_replay(self):
+        self.ui.prepare(self.pump, 1)
+        self.device.dose.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            await self.ui.dose_now(0)
+        with self.assertRaises(ValueError):
+            await self.ui.dose_now(0)
+        self.device.dose.assert_awaited_once()
+
+    async def test_pause_resume_and_correction(self):
+        from dataclasses import replace
+        self.ui.prepare(self.pump, 1)
+        await self.ui.set_paused(self.pump, 2000000000)
+        self.device.set_paused.assert_awaited_once_with(0, 2000000000)
+        with self.assertRaises(ValueError):
+            await self.ui.dose_now(0)
+        paused = replace(self.pump, paused=True, until=2000000000)
+        self.device.read_pump.return_value = paused
+        await self.ui.set_paused(paused, 0)
+        self.device.set_paused.assert_awaited_with(0, 0)
+        with self.assertRaises(ValueError):
+            await self.ui.correct(paused, 501)
+        await self.ui.correct(paused, 0)
+        self.device.set_remaining.assert_awaited_once_with(0, 0)
+        self.device.dose.assert_not_called()
+
+
+diag = importlib.import_module("reefmanager.diagnostics_data")
+
+
+class DiagnosticTests(unittest.TestCase):
+    def test_log_minimization(self):
+        data = diag.logs(b"01.01.2027 09:29:59 - Pumpe 'X' (GPIO 7): Scheduled dose skipped (Paused).\n"
+                         b"01.01.2027 09:30:00 - WiFi: Verbindung getrennt, secret\n"
+                         b"01.01.2027 09:30:01 - System: error secret")
+        self.assertEqual(data["count"], 3)
+        self.assertNotIn("secret", str(data))
+        self.assertEqual(data["entries"][-1], {"port": 7, "device_time": "2027-01-01T09:29:59", "type": "pausiert"})
+        with self.assertRaises(ValueError):
+            diag.logs(b"<html>not a log</html>")
+
+    def test_health(self):
+        row = diag.health({"reset_reason_text": "Power on", "reset_reason_code": 1,
+                           "uptime_seconds": 200, "mac_address": "secret"})
+        self.assertEqual(row["uptime"], 200)
+        self.assertNotIn("secret", str(row))
+
+    def test_running_is_not_schedule(self):
+        rows = diag.overview({"pumps": [{"port": 5, "activeTimePointsCount": 2, "isRunning": False}]})
+        self.assertFalse(rows[5]["running"])
+        self.assertIsNone(rows[5]["crash"])
+        self.assertEqual(rows[5]["points"], 2)
+        with self.assertRaises(ValueError):
+            diag.overview({"pumps": [{"port": 0}, {"port": 0}]})
+
+    def test_level_warning(self):
+        item = dict(vessel(100), alarm_en=True, alarm_th=100)
+        self.assertEqual(diag.level_status(item), "Kritisch")
+        item["alarm_en"] = False
+        self.assertEqual(diag.level_status(item), "Niedrig")
+        item["current"] = 0
+        self.assertEqual(diag.level_status(item), "Leer")
+        item["current"] = None
+        self.assertIsNone(diag.level_status(item))
+
+    def test_stable_channel_only(self):
+        listing = ' '.join(f'<a href="firmware_{v}.bin">' for v in (
+            "4_3_9s_BLE", "4_3_10s_BLE", "4_4_0DEV_BLE", "4_5_0s_BLE_LOG"))
+        self.assertEqual(diag.latest_firmware("4.3.8s_BLE", listing), "4.3.10s_BLE")
+        self.assertIsNone(diag.latest_firmware("4.3.8DEV_BLE", listing))
+        self.assertIsNone(diag.latest_firmware("4.3.8s_BLE", ""))
+
+
+class WriteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_level_post_and_readback(self):
+        class Session:
+            def post(self, url, **kwargs):
+                self.sent = url, kwargs
+                return FakeResponse(200, {})
+            def get(self, url, **kwargs):
+                return FakeResponse(200, {"containers": [dict(vessel(30), port=3)]})
+        session = Session()
+        client = api.ReefClient(session, "192.168.1.1")
+        await client.set_remaining(3, 30)
+        url, args = session.sent
+        self.assertTrue(url.endswith("/api/containers/action"))
+        self.assertEqual(args["json"], {"action": "set_level", "volume": 30, "port": 3})
+        self.assertFalse(args["allow_redirects"])
+        with self.assertRaises(ValueError):
+            await client.set_remaining(3, 32)
+
+    async def test_write_denied(self):
+        class Session:
+            calls = 0
+            def post(self, url, **kwargs):
+                self.calls += 1
+                return FakeResponse(403, {})
+        session = Session()
+        client = api.ReefClient(session, "192.168.1.1")
+        for _ in range(2):
+            with self.assertRaises(ValueError):
+                await client.set_remaining(3, 30)
+        self.assertEqual(session.calls, 1)
+
+
+pumps = importlib.import_module("reefmanager.pumps")
+
+
+class ScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self.zone = ZoneInfo("Europe/Berlin")
+        self.now = datetime(2027, 1, 1, 10, 48, tzinfo=self.zone)
+        self.row = {"port": 7, "name": "Example", "pauseEndTime": 0, "totalDailyDose": 10,
+                    "isDosing": False, "crashDetected": False, "delayMinutes": 30,
+                    "timePoints": [{"hour": 9, "active": True}, {"hour": 11, "active": False}]}
+
+    def parse(self):
+        return pumps.status({"pumps": [self.row]})[7]
+
+    def test_timed_pause_skips_next_morning(self):
+        self.row["pauseEndTime"] = int(datetime(2027, 1, 2, 10, 53, tzinfo=self.zone).timestamp())
+        result = pumps.schedule(self.parse(), self.now)
+        self.assertTrue(result["paused"])
+        self.assertEqual(result["next"], datetime(2027, 1, 3, 9, 30, tzinfo=self.zone))
+        self.assertEqual(result["intervals"], [1440])
+
+    def test_hourly(self):
+        self.row.update(delayMinutes=0, timePoints=[dict(hour=i, active=1) for i in range(24)])
+        result = pumps.schedule(self.parse(), self.now)
+        self.assertEqual(result["intervals"], [60] * 24)
+        self.assertEqual(result["next"].hour, 11)
+        self.assertEqual(result["next"].minute, 0)
+
+    def test_midnight_and_dst(self):
+        self.row.update(delayMinutes=90, timePoints=[dict(hour=23, active=True)])
+        self.assertEqual(pumps.schedule(self.parse(), self.now)["times"], ["00:30"])
+        self.row.update(delayMinutes=30, timePoints=[dict(hour=2, active=True)])
+        now = datetime(2027, 3, 28, 1, tzinfo=self.zone)
+        self.assertEqual(pumps.schedule(self.parse(), now)["next"].day, 29)
+
+    def test_missing_pause_or_crash(self):
+        self.row["crashDetected"] = True
+        self.assertIsNone(pumps.schedule(self.parse(), self.now)["next"])
+        del self.row["pauseEndTime"]
+        self.assertIsNone(pumps.schedule(self.parse(), self.now)["paused"])
+        self.assertIsNone(pumps.pump_state(7, self.parse(), None, None, self.now))
+
+    def test_control_guards(self):
+        for changes in ({"isDosing": True}, {"crashDetected": True}, {"name": "Changed"}):
+            self.row.update(changes)
+            pump = pumps.pump_state(7, self.parse(), dict(vessel(30), name="Example"),
+                                    {"name": "Example"}, self.now)
+            with self.assertRaises(ValueError):
+                controls.check_volume(pump, 1)
+            self.row.update(isDosing=False, crashDetected=False, name="Example")
+
+    def test_history(self):
+        record = {"date": 20270101, "scheduled_ml": 2.4, "manual_ml": 3, "total_ml": 5.4,
+                  "hour_mask": 1 + (1 << 23), "paused_mask": 3}
+        day = pumps.history({"history": [record]})["days"][0]
+        self.assertEqual(day["date"], "2027-01-01")
+        self.assertEqual(day["executed_hours"], [0, 23])
+        self.assertEqual(day["paused_hours"], [1])
+        self.assertEqual(day["total_ml"], 5.4)
+
+    def test_missing_fields_never_zero(self):
+        day = pumps.history({"history": [{"date": "20270101"}]})["days"][0]
+        self.assertIsNone(day["total_ml"])
+        self.assertIsNone(day["executed_hours"])
+        with self.assertRaises(ValueError):
+            pumps.history({"history": [{"date": "20270230"}]})
+
+
+class PumpHTTPTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_commands(self):
+        class Session:
+            calls = []
+            def post(self, url, **kwargs):
+                self.calls.append((url, kwargs["json"], kwargs["allow_redirects"]))
+                return FakeResponse(200, {"status": "success", "duration_ms": 1234})
+        s = Session()
+        c = api.ReefClient(s, "192.168.1.1")
+        await c.set_paused(7, 2000000000)
+        await c.set_paused(7, 0)
+        self.assertEqual((await c.dose(7, 1.2))["duration_ms"], 1234)
+        self.assertEqual(s.calls, [
+            ("http://192.168.1.1/api/pump/setPause", {"port": 7, "pauseEndTime": 2000000000}, False),
+            ("http://192.168.1.1/api/pump/setPause", {"port": 7, "pauseEndTime": 0}, False),
+            ("http://192.168.1.1/api/pump/startDoseAmount", {"port": 7, "amount": 1.2}, False)])
+
+    async def test_no_retry_ambiguous_result(self):
+        class Session:
+            calls = 0
+            def post(self, url, **kwargs):
+                self.calls += 1
+                return FakeResponse(200, {"success": True})
+        s = Session()
+        c = api.ReefClient(s, "192.168.1.1")
+        with self.assertRaises(ValueError):
+            await c.dose(7, 1.2)
+        self.assertEqual(s.calls, 1)
+
+    async def test_history_url(self):
+        class Session:
+            def get(self, url, **kwargs):
+                self.url = url
+                return FakeResponse(200, {"history": []})
+        s = Session()
+        c = api.ReefClient(s, "192.168.1.1")
+        result = await c.read_all((api.PUMP_HISTORY[7],))
+        self.assertEqual(s.url, "http://192.168.1.1/api/pump/getHistory?port=7")
+        self.assertEqual(result["doses_7"]["days"], [])
+
+
+devices = importlib.import_module("reefmanager.devices")
+
+
+class DeviceTests(unittest.TestCase):
+    def test_controller_and_diagnostics(self):
+        self.assertEqual(devices.group_for("verfuegbar", 27), "root")
+        for key in ("firmware", "hostname", "wlan_rssi", "reset_reason", "log_events"):
+            self.assertEqual(devices.group_for(key, 27), "info")
+
+    def test_water_measurements(self):
+        for key in ("ph", "ph_history", "ph_stabil", "ph_letzte_protokollierte_messung"):
+            self.assertEqual(devices.group_for(key, None), "ph")
+        for key in ("temperatur", "temperature_history", "luefter_min", "heizer_laeuft",
+                    "thermometer_port", "temperatursensoren_anzahl"):
+            self.assertEqual(devices.group_for(key, None), "temperature")
+
+    def test_pump_and_container_share_port(self):
+        for key in ("pump_0_resume", "container_0", "container_0_correct", "kh_dosierung_heute"):
+            self.assertEqual(devices.group_for(key, 0), "port_0")
+        self.assertEqual(devices.group_for("container_22", 0), "port_22")
+
+    def test_identity_survives_rename_and_offline(self):
+        a = devices.descriptor("A", "Reef", "port_7", {7: "KH"}, None)
+        b = devices.descriptor("A", "Reef", "port_7", {7: "Ca"}, {7: {"name": "Ca"}})
+        c = devices.descriptor("B", "Reef", "port_7", {7: "Ca"}, None)
+        self.assertEqual(a[0], b[0])
+        self.assertNotEqual(a[0], c[0])
+        self.assertNotEqual(a[1], b[1])
+        self.assertEqual(devices.descriptor("A", "Reef", "root", {}, None)[0], "A")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -13,6 +13,7 @@ FILE = "reefmanager-overview-card.js"
 URL = f"/reefmanager/{FILE}"
 LEGACY = f"/local/{FILE}"
 STOCK = {
+    "2ce63fd6a000a883b45974615727189c1345fa9a35969ea5c3c4e159ef93b27b",
     "005d9c02d451290e8bafeb6c1718652d0438499f9ee0065117dc4555870fd6d5",
     "cbf823c6252fbde3b2fee3691671790cb9376a038403fd6be9b7eeff8dcd0407",
 }

@@ -18,11 +18,10 @@ from homeassistant.util import dt as dt_util
 
 from .api import ReefClient, ENDPOINTS, DIAGNOSTICS, SYSTEM, SLOW_HISTORY, SLOW_UI
 from .const import DOMAIN, CONF_KH_PORT, CONF_TEMP_PORT
-from .api import PUMP_HISTORY, PUMP_STATUS, PUMP_OVERVIEW
+from .api import PUMP_HISTORY, PUMP_OVERVIEW
 from .controls import PumpControls
 from .pumps import pump_state, schedule
 from .diagnostics_data import level_status
-from .journal import LevelJournal
 from .model import Ledger, day_start, select_temperature
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,13 +38,13 @@ class ReefCoordinator(DataUpdateCoordinator):
         self.client = ReefClient(async_get_clientsession(hass), self.host)
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self.ledger = Ledger()
-        self.levels = LevelJournal()
         self.known_ports: dict[int, str] = {}
         self._dirty = False
         self._lock = asyncio.Lock()
         self.controls = PumpControls(self)
         self.controls.lock = self._lock
         self._doses = {}
+        self._dose_errors = {}
         self._last_minute = None
         self._unsub = None
         self._stopping = False
@@ -60,7 +59,6 @@ class ReefCoordinator(DataUpdateCoordinator):
                     self.ledger = Ledger(saved["ledger"])
                 except (KeyError, TypeError, ValueError):
                     _LOGGER.warning("Invalid stored consumption ledger; starting new accounting")
-            self.levels = LevelJournal(saved.get("level_history"))
             self.known_ports = {int(k): str(v) for k, v in saved.get("ports", {}).items()}
 
     def start_polling(self):
@@ -82,7 +80,6 @@ class ReefCoordinator(DataUpdateCoordinator):
     async def _save(self):
         await self.store.async_save({
             "ledger": self.ledger.dump(),
-            "level_history": self.levels.dump(),
             "ports": {str(k): v for k, v in self.known_ports.items()},
             "ledger_port": self.kh_port,
         })
@@ -118,16 +115,14 @@ class ReefCoordinator(DataUpdateCoordinator):
                 return self.data  # no duplicate requests if manually refreshed in the same minute
             self._last_minute = minute
             data = await self.client.read_all(ENDPOINTS + DIAGNOSTICS)
+            await self.client.complete_status(data, data.get("overview") or {}, time.monotonic() + 12)
             await self._slow_data(data, started)
             await self._pump_history(data, started)
             self._pump_data(data)
-            data["manual_commands"] = (self.data or {}).get("manual_commands", {})
             now = time.time()
             data["temperature"] = select_temperature(data["temperature"], self.temperature_port)
             containers = data["containers"]
             sample_at = data["times"].get("containers", now)
-            if self.levels.observe(sample_at, containers, self.known_ports):
-                self._dirty = True
             if containers is not None:
                 for port, item in containers.items():
                     item["level_status"] = level_status(item)
@@ -174,7 +169,6 @@ class ReefCoordinator(DataUpdateCoordinator):
             if actual["current"] == value:
                 return
             # A correction or an ambiguous timeout must not be counted as KH loss.
-            self.levels.previous.pop(port, None)
             if port == self.kh_port:
                 self.ledger.observe(time.time(), None)
             updated = await self.client.set_remaining(port, value)
@@ -182,7 +176,6 @@ class ReefCoordinator(DataUpdateCoordinator):
             updated["warning"] = updated["level_status"] != "Bereit" if updated["level_status"] else None
             self.data["containers"][port] = updated
             self._pump_data(self.data)
-            self.levels.previous[port] = time.time(), updated["current"], updated["max"]
             if port == self.kh_port:
                 self.ledger.observe(time.time(), updated)
                 for key in ("today", "rolling"):
@@ -190,18 +183,22 @@ class ReefCoordinator(DataUpdateCoordinator):
             self.async_update_listeners()
 
     async def _pump_history(self, data, started):
-        ports = data.get("pump_status") or {}
+        ports = set(data.get("overview") or {}) | set(data.get("pump_status") or {})
         data["doses"] = {}
         for port in sorted(ports, key=lambda p: self._doses.get(p, (0,))[0]):
             stamp, records = self._doses.get(port, (0, None))
-            if time.time() - stamp >= 290 and time.time() - started < 20:
-                endpoint = PUMP_HISTORY[port]
+            endpoint = PUMP_HISTORY[port]
+            key = endpoint[0]
+            if time.time() - stamp >= (290 if records is not None else 55) and time.time() - started < 20:
                 result = await self.client.read_all((endpoint,))
-                key = endpoint[0]
                 stamp, records = time.time(), result[key]
                 self._doses[port] = stamp, records
                 if key in result["errors"]:
-                    data["errors"][key] = result["errors"][key]
+                    self._dose_errors[key] = result["errors"][key]
+                else:
+                    self._dose_errors.pop(key, None)
+            if key in self._dose_errors:
+                data["errors"][key] = self._dose_errors[key]
             if records is not None and time.time() - stamp < 360:
                 data["doses"][port] = records
 
@@ -222,6 +219,7 @@ class ReefCoordinator(DataUpdateCoordinator):
             if pump:
                 data["pumps"][port] = pump
             data["plans"][port] = schedule(row, now)
+        for port, records in data["doses"].items():
             data["amounts"][port] = next(
                 (d for d in records.get("days", []) if d["date"] == now.date().isoformat()), {})
         for port, intent in list(self.controls.pending.items()):
@@ -231,7 +229,8 @@ class ReefCoordinator(DataUpdateCoordinator):
     async def read_pump(self, port):
         if self._stopping:
             raise ValueError("Integration wird beendet")
-        state = await self.client.read_all((ENDPOINTS[1], PUMP_OVERVIEW, PUMP_STATUS))
+        state = await self.client.read_all((ENDPOINTS[1], PUMP_OVERVIEW))
+        await self.client.complete_status(state, [port], time.monotonic() + 6)
         row = (state.get("pump_status") or {}).get(port)
         overview = (state.get("overview") or {}).get(port)
         if not row or not overview or overview["name"] != row["name"]:
@@ -243,19 +242,17 @@ class ReefCoordinator(DataUpdateCoordinator):
 
     async def set_paused(self, port, until):
         await self.client.set_paused(port, until)
-        result = await self.client.read_all((PUMP_STATUS,))
-        self.data["pump_status"] = result["pump_status"]
+        result = {"errors": {}}
+        await self.client.complete_status(result, [port], time.monotonic() + 6)
+        rows = dict(self.data.get("pump_status") or {})
+        rows.pop(port, None)
+        rows.update(result["pump_status"] or {})
+        self.data["pump_status"] = rows
         self._pump_data(self.data)
         pump = self.data["pumps"].get(port)
         if not pump or pump.until != until:
             raise ValueError("Pausenende nicht bestätigt. Bitte am Gerät prüfen.")
 
     async def dose(self, port, ml):
-        from .model import number
         self._doses.pop(port, None)
-        self.data.setdefault("manual_commands", {}).pop(port, None)
-        response = await self.client.dose(port, ml)
-        duration = number(response.get("duration_ms"))
-        self.data.setdefault("manual_commands", {})[port] = {
-            "accepted": dt_util.now().isoformat(), "amount_ml": ml,
-            "duration_s": duration / 1000 if duration is not None and duration > 0 else None}
+        await self.client.dose(port, ml)

@@ -16,11 +16,13 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 class PauseUntil(PumpEntity, DateTimeEntity):
     key = "pause_until"
-    label = "Dosierung pausieren bis"
+    label = "Pausenende wählen"
     _attr_icon = "mdi:pause-circle"
 
     @property
     def native_value(self):
+        if self.pump and (target := self.controls.pause_target(self.pump)):
+            return datetime.fromtimestamp(target, timezone.utc)
         if self.pump and self.pump.paused:
             return datetime.fromtimestamp(self.pump.until, timezone.utc)
         return None
@@ -28,4 +30,11 @@ class PauseUntil(PumpEntity, DateTimeEntity):
     async def async_set_value(self, value):
         if value.tzinfo is None or value.timestamp() <= 0:
             raise HomeAssistantError("Bitte einen zukünftigen Zeitpunkt wählen")
-        await self.execute(self.controls.set_paused, self.pump, int(value.timestamp()))
+        if not self.available:
+            raise HomeAssistantError("Pumpe nicht verfügbar")
+        try:
+            self.controls.prepare_pause(self.pump, int(value.timestamp()))
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        finally:
+            self.coordinator.async_update_listeners()

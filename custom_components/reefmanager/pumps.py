@@ -40,6 +40,7 @@ def status(data):
             slots = None
         result[port] = {
             "name": safe_text(row.get("name")), "until": until, "running": flag(row.get("isDosing")),
+            "busy": any(flag(row.get(k)) is True for k in ("isRunning", "isCalibrating")),
             "crash": flag(row.get("crashDetected")), "daily": number(row.get("totalDailyDose")),
             "slots": sorted(set(slots)) if slots is not None else None,
         }
@@ -55,7 +56,7 @@ def pump_state(port, row, vessel, overview, now):
     consistent = vessel.get("name") == row["name"] == overview.get("name")
     running = row["running"] if row["running"] is not None else overview.get("running")
     crash = row["crash"] if row["crash"] is not None else overview.get("crash")
-    blocked = (not consistent or running is not False or crash is not False
+    blocked = (row["busy"] or not consistent or running is not False or crash is not False
                or overview.get("running") is True or overview.get("crash") is True)
     return Pump(port, row["name"], vessel.get("max"), vessel.get("current"),
                 row["until"] > now.timestamp(), vessel.get("max"), row["until"], blocked)

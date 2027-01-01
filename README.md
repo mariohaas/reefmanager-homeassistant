@@ -4,7 +4,7 @@
 
 Inoffizielle, standardmäßig lokal lesende Home-Assistant-Integration für ReefManager-Meerwasseraquarien. Mit optionaler Dashboard-Karte für pH, Temperatur und alle Dosierkanister.
 
-> **Beta (0.5.0-beta.2):** Die API und der private Vorläufer wurden mit ReefManager-Firmware `4.3.8s_BLE` und Home Assistant `2026.12.4` erprobt. Die verallgemeinerte öffentliche Fassung ist offline getestet, aber noch nicht an weiteren Geräten oder in einer separaten Home-Assistant-Testinstanz praktisch geprüft. Andere Firmwareversionen sind nicht bestätigt.
+> **Beta (0.5.0-beta.3):** Die API und der private Vorläufer wurden mit ReefManager-Firmware `4.3.8s_BLE` und Home Assistant `2026.12.4` erprobt. Die verallgemeinerte öffentliche Fassung ist offline getestet, aber noch nicht an weiteren Geräten oder in einer separaten Home-Assistant-Testinstanz praktisch geprüft. Andere Firmwareversionen sind nicht bestätigt.
 
 ## Funktionen
 
@@ -15,13 +15,6 @@ Inoffizielle, standardmäßig lokal lesende Home-Assistant-Integration für Reef
 - pH- und Temperaturhistorie direkt aus dem Geräteprotokoll. Diagnoseentitäten und letzter protokollierter Messzeitpunkt.
 - Optionaler, aus dem ausgewählten KH-Kanister abgeleiteter Verbrauch: seit Installation, heute, rollierende 24 Stunden.
 - Geräte- und Netzwerkstatus, WLAN-Signalstärke, Firmware, ausgewählte UI-Diagnosefelder.
-- Alle Entitäten unter einem Home-Assistant-Gerät. Einzelne Entitäten können in HA deaktiviert werden.
-
-### Füllstandsprotokoll
-
-Der Sensor „letzte Füllstandsänderung“ je Port zeigt den Abfragezeitpunkt der letzten beobachteten Änderung. Das Attribut `changes` enthält bis zu 25 Änderungen, neueste zuerst. `from` und `observed_at` begrenzen das Beobachtungsintervall in UTC. Ein negatives `delta_ml` bedeutet eine Abnahme, ein positives eine Zunahme. Nach einem Neustart bleibt das Protokoll erhalten. Bei einer Umbenennung startet es neu.
-
-Mehrere Vorgänge im selben Intervall erscheinen nur als Nettoänderung. Auch manuelle Korrekturen können darin enthalten sein. Das Protokoll belegt weder Pumpenlauf noch Erfolg, Fehler oder genaue Dosierzeit. Nach einem Ausfall, bei geänderter Kapazität oder über 150 Sekunden Abstand beginnt die Beobachtung mit einem neuen Ausgangswert.
 
 ### Geräte und Untergeräte
 
@@ -32,17 +25,16 @@ Jeder Port erhält ein Untergerät für Dosierpumpe und Kanister. Der konfigurie
 ### Geräteaktionen und Diagnose
 
 - Aktiviere bei Bedarf je Kanister die deaktivierte Zahlenentität „Füllstand korrigieren“. Die Eingabe ist die absolute Restmenge in mL. Sie wird direkt nach Prüfung des bisherigen Werts mit `set_level` geschrieben und zurückgelesen. Eine Korrektur startet keine Pumpe. Bei KH entsteht eine Erfassungslücke, damit die Korrektur nicht als Verbrauch erscheint.
-- Der Füllstandsstatus entspricht der Geräteoberfläche. Leer bis 0,1 mL, kritisch bei aktivierter und erreichter Alarmgrenze, niedrig bis 20 %. Eine Füllstandswarnung fasst diese Zustände zusammen.
-- „Pumpe läuft“ ist eine Momentaufnahme. Kurze Läufe können zwischen Abfragen liegen. Die Anzahl aktiver Zeitpunkte bleibt auch bei pausierten Programmen positiv. „Pumpenstörung“ zeigt das Gerätefeld `crashDetected`.
-- „Gefilterte Protokolleinträge“ zählt erkannte Hinweise im aktuellen Gerätespeicher. Das Attribut `entries` enthält maximal 50 Hinweise mit Gerätezeit, Typ und gegebenenfalls Port. Pro Pumpe zeigt ein Sensor die Zahl der wegen Pause übersprungenen Termine und bis zu 25 Einträge. Logrotation kann die Zähler reduzieren. Fehlerstichwörter sind Hinweise, keine bestätigten Dosierfehler. Rohtexte werden verworfen.
+- Die Füllstandswarnung entspricht der Geräteoberfläche. Leer bis 0,1 mL, kritisch bei aktivierter und erreichter Alarmgrenze, niedrig bis 20 %. Eine Füllstandswarnung fasst diese Zustände zusammen.
+- Die Anzahl aktiver Zeitpunkte bleibt auch bei pausierten Programmen positiv. „Pumpenstörung“ zeigt das Gerätefeld `crashDetected`.
+- „Gefilterte Protokolleinträge“ zählt erkannte Hinweise im aktuellen Gerätespeicher. Das Attribut `entries` enthält maximal 50 Hinweise mit Gerätezeit, Typ und gegebenenfalls Port. „Wegen Pause übersprungen“ zählt die pausierten Stunden der bis zu sieben gespeicherten Tage aus der Pumpenhistorie. Diese Auswertung bleibt unabhängig vom Zugriff auf das allgemeine Log. Logrotation kann die Zähler reduzieren. Fehlerstichwörter sind Hinweise, keine bestätigten Dosierfehler. Rohtexte werden verworfen.
 - „Firmware (Herstellerabfrage)“ ist standardmäßig deaktiviert. Aktivierung ruft alle zwölf Stunden das öffentliche Verzeichnis auf reefmanager.eu auf. Die Prüfung vergleicht nur stabile Versionen der Reihe `s_BLE`. Keine Firmwareinstallation.
 ### Dosierpumpen
 
-Die Steuerentitäten sind standardmäßig deaktiviert. Aktiviere sie einzeln unter Einstellungen → Geräte & Dienste → ReefManager → Gerät → Entitäten. Die neuen Funktionen wurden mit simulierten Antworten getestet. Prüfe vor dem ersten Einsatz die Zuordnung von Pumpe, Port und Kanister.
+Die manuelle Dosierung und die Pausensteuerung sind standardmäßig sichtbar. Vom Nutzer deaktivierte Entitäten bleiben deaktiviert. Die neuen Funktionen wurden mit simulierten Antworten getestet. Prüfe vor dem ersten Einsatz die Zuordnung von Pumpe, Port und Kanister.
 
-- **Dosierung pausieren bis** schreibt beim Bestätigen den gewählten zukünftigen Zeitpunkt. Der ReefManager beendet die Pause selbst. **Dosierpause beenden** setzt das Pausenende sofort zurück. Die Integration liest den Wert nach dem Schreiben erneut aus. Eine Pause betrifft den Zeitplan und ist kein Not-Aus für einen laufenden Motor.
+- **Pausenende wählen** merkt den Zeitpunkt vor. Erst **Pause starten** sendet ihn an das Gerät. Der ReefManager beendet die Pause selbst. **Pause beenden** setzt das Pausenende sofort zurück. Die Integration liest den Wert nach dem Schreiben erneut aus. Eine Pause betrifft den Zeitplan und ist kein Not-Aus für einen laufenden Motor.
 - **Manuelle Dosiermenge** nimmt mL in 0,1-mL-Schritten entgegen. Erst **Jetzt dosieren** startet die gezielte Dosierung. Die Eingabe gilt 60 Sekunden und wird durch Eingabe von 0, beim ersten Versuch oder beim Neuladen verworfen. Die manuelle Aktion erfordert einen passenden Kanister mit ausreichendem Restvolumen, eindeutige Statusdaten und eine nicht pausierte, störungsfreie, stehende Pumpe. Die Restmenge ist keine Empfehlung für eine verträgliche Dosierung. Bei fehlender Bestätigung zuerst am Gerät prüfen. Es erfolgt keine automatische Wiederholung.
-- **Letzte manuelle Solllaufzeit** zeigt die vom Gerät beim Start zurückgegebene Dauer in Sekunden, falls vorhanden. Die Attribute enthalten den Zeitpunkt der Bestätigung und die angeforderte Menge. Die Anzeige gilt für Aufträge dieser HA-Sitzung. Eine tatsächlich gemessene Betriebsdauer liefert die Antwort nicht.
 - **Dosierzeitpunkte** zeigt die aktiven Uhrzeiten inklusive Minutenversatz. Die Attribute enthalten die Abstände bis zum jeweils folgenden Termin in Minuten, einschließlich des Übergangs zum Folgetag. **Nächste geplante Dosierung** berücksichtigt Pause und Sperre. Berechnung nach HA-Ortszeit, Gerät und HA müssen dieselbe Zeitzone nutzen. Eine Planung ist keine Ausführungsbestätigung.
 - **Dosierhistorie** zeigt das neueste Gerätedatum. Das Attribut `days` enthält bis zu sieben Tage mit Tagesmengen für Zeitplan, manuell und gesamt sowie den Stundenmarkierungen für ausgeführte und pausierte Termine. Die drei heutigen Mengen sind eigene Sensoren. Fehlende Tagesdaten bleiben unbekannt. Die Stundenmarkierung gibt keine exakte Startminute oder Einzelmenge an. Ein fehlender Eintrag belegt keinen Fehler. Die bisherige KH-Bilanz bleibt unverändert getrennt.
 
@@ -139,7 +131,7 @@ Nur diese HTTP-GET-Endpunkte werden abgefragt:
 | `/api/temperature/status` | 60 s |
 | `/api/name` | 60 s |
 | `/api/network/status` | 60 s |
-| `/api/pumps/overview`, `/api/pump/status` | 60 s und vor Aktionen |
+| `/api/pumps/overview`, `/api/pump/status?port=…` | 60 s und vor Aktionen |
 | `/api/pump/getHistory?port=…` | etwa 5 min je Pumpe |
 | `/api/pump/setPause`, `/api/pump/startDoseAmount` | nur auf ausdrückliche Bedienung |
 | `/api/system/health`, `/api/logs` | 5 min |
@@ -172,4 +164,4 @@ Hinweis: Das [Community-Projekt reefmanager-diy-card](https://github.com/Meister
 
 ## English summary
 
-Unofficial, local ReefManager integration for Home Assistant. Automatically discovers dosing containers and exposes water parameters, device history, and diagnostics. Configure your own private IPv4 address, optional KH container, and temperature control through the HA UI. KH consumption is inferred from decreases in the reported container level, not verified pump operation. Pump commands, container corrections and external firmware checks are disabled by default. The optional dashboard card displays device history, container rings and remaining volume. Public beta tested offline; other firmware and the public build in a live HA instance still need validation. German entity labels and card UI for now; setup flow is available in English and German. Noncommercial use under the license above.
+Unofficial, local ReefManager integration for Home Assistant. Automatically discovers dosing containers and exposes water parameters, device history, and diagnostics. Configure your own private IPv4 address, optional KH container, and temperature control through the HA UI. KH consumption is inferred from decreases in the reported container level, not verified pump operation. Pump controls are visible by default. Container corrections and external firmware checks are optional. The optional dashboard card displays device history, container rings and remaining volume. Public beta tested offline; other firmware and the public build in a live HA instance still need validation. German entity labels and card UI for now; setup flow is available in English and German. Noncommercial use under the license above.

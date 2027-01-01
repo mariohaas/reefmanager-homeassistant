@@ -27,11 +27,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
             if port not in added:
                 label = name
                 entities.append(ContainerSensor(coordinator, port, label))
-                entities.append(LevelChangeSensor(coordinator, port, label))
                 entities.extend(container_fields(coordinator, port, label))
                 added.add(port)
-                entities.append(FieldSensor(coordinator, f"container_{port}_status", f"{name} Füllstandsstatus",
-                                            ("containers", port, "level_status")))
         for port, row in (coordinator.data.get("overview") or {}).items():
             if port in pump_ports:
                 continue
@@ -177,64 +174,34 @@ class ValueSensor(ReefEntity, SensorEntity):
         return {}
 
 
-class LevelChangeSensor(ReefEntity, SensorEntity):
-    """Timestamp of the last observed change, never a pump confirmation."""
-
-    _attr_device_class = SensorDeviceClass.TIMESTAMP
-    _attr_icon = "mdi:history"
-    _unrecorded_attributes = frozenset({"changes"})
-
-    def __init__(self, coordinator, port, name):
-        super().__init__(coordinator, f"container_{port}_level_change", f"{name} letzte Füllstandsänderung")
-        self.port = port
-
-    @property
-    def available(self):
-        item = (self.coordinator.data.get("containers") or {}).get(self.port)
-        return super().available and item is not None and item["current"] is not None
-
-    @property
-    def native_value(self):
-        rows = self.coordinator.levels.history.get(self.port)
-        return datetime.fromtimestamp(rows[-1][1], timezone.utc) if rows else None
-
-    @property
-    def extra_state_attributes(self):
-        rows = self.coordinator.levels.history.get(self.port, [])
-        return {
-            "port": self.port,
-            "delta_ml": rows[-1][2] if rows else None,
-            "changes": [
-                {"from": iso(start), "observed_at": iso(end), "delta_ml": delta}
-                for start, end, delta in reversed(rows)
-            ],
-        }
-
-
 class PumpLog(ReefEntity, SensorEntity):
     _attr_icon = "mdi:clipboard-text-clock-outline"
     _attr_state_class = SensorStateClass.MEASUREMENT
     _unrecorded_attributes = frozenset({"entries"})
 
     def __init__(self, coordinator, port, name):
-        super().__init__(coordinator, f"pump_{port}_skipped", f"{name} wegen Pause übersprungen (Gerätelog)")
+        super().__init__(coordinator, f"pump_{port}_skipped", f"{name} wegen Pause übersprungen")
         self.port = port
 
     @property
-    def available(self):
-        return super().available and self.coordinator.data.get("logs") is not None
+    def days(self):
+        return self.coordinator.data.get("doses", {}).get(self.port, {}).get("days", [])
 
     @property
-    def stats(self):
-        return (self.coordinator.data.get("logs") or {}).get("pumps", {}).get(self.port, {})
+    def available(self):
+        return super().available and self.native_value is not None
 
     @property
     def native_value(self):
-        return self.stats.get("paused_count", 0) if self.available else None
+        if not self.days or any(day["paused_hours"] is None for day in self.days):
+            return None
+        return sum(len(day["paused_hours"]) for day in self.days)
 
     @property
     def extra_state_attributes(self):
-        return {"port": self.port, "entries": self.stats.get("entries", [])}
+        return {"port": self.port, "days_recorded": len(self.days),
+                "entries": [{"date": d["date"], "hours": d["paused_hours"]}
+                            for d in self.days if d["paused_hours"]]}
 
 
 def pump_sensors(coordinator, port, name):
@@ -256,6 +223,3 @@ def pump_sensors(coordinator, port, name):
                     measurement=True)
     yield field("dose_history", "Dosierhistorie", ("doses", port, "latest_date"),
                 attributes=lambda data: {"days": data.get("doses", {}).get(port, {}).get("days", [])})
-    yield field("duration", "Letzte manuelle Solllaufzeit", ("manual_commands", port, "duration_s"),
-                unit="s", device_class=SensorDeviceClass.DURATION, measurement=True,
-                attributes=lambda data: data.get("manual_commands", {}).get(port, {}))

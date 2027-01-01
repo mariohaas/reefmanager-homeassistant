@@ -535,5 +535,73 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(devices.descriptor("A", "Reef", "root", {}, None)[0], "A")
 
 
+class PumpDetailTests(unittest.IsolatedAsyncioTestCase):
+    async def test_history_and_schedule_without_log_access(self):
+        class Session:
+            def get(self, url, **kwargs):
+                if url.endswith("/api/logs"):
+                    return FakeResponse(401, {})
+                if url.endswith("/api/pump/status?port=7"):
+                    return FakeResponse(200, {"pumps": [dict(
+                        port=7, name="Test", isRunning=False, isCalibrating=False,
+                        isDosing=False, totalDailyDose=10, delayMinutes=30,
+                        pauseEndTime=1798883580, crashDetected=False,
+                        timePoints=[dict(hour=h, active=h == 9, factor=1.0) for h in range(24)])]})
+                if url.endswith("/api/pump/getHistory?port=7"):
+                    return FakeResponse(200, {"status": "success", "port": 7,
+                        "crash_detected": False, "history": [
+                            dict(date=d, scheduled_ml=0, manual_ml=0, total_ml=0,
+                                 hour_mask=0, paused_mask=512, flags=0)
+                            for d in (20261225, 20261226, 20261227, 20261228,
+                                      20261230, 20261231, 20270101)]})
+                raise AssertionError(url)
+        client = api.ReefClient(Session(), "192.168.1.1")
+        data = await client.read_all((api.SYSTEM[1], api.PUMP_HISTORY[7]))
+        await client.complete_status(data, [7], float("inf"))
+        self.assertEqual(data["errors"], {"logs": "HTTP 401"})
+        zone = ZoneInfo("Europe/Berlin")
+        plan = pumps.schedule(data["pump_status"][7], datetime(2027, 1, 1, 12, tzinfo=zone))
+        self.assertTrue(plan["paused"])
+        self.assertEqual(plan["times"], ["09:30"])
+        self.assertEqual(plan["next"], datetime(2027, 1, 3, 9, 30, tzinfo=zone))
+        days = data["doses_7"]["days"]
+        self.assertEqual(len(days), 7)
+        self.assertEqual([d["paused_hours"] for d in days], [[9]] * 7)
+        self.assertEqual(days[0]["total_ml"], 0)
+
+    async def test_isolated_port_error(self):
+        class Session:
+            def get(self, url, **kwargs):
+                if url.endswith("port=7"):
+                    return FakeResponse(500, {})
+                return FakeResponse(200, {"pumps": [dict(port=8, name="A", pauseEndTime=0)]})
+        client = api.ReefClient(Session(), "192.168.1.1")
+        data = {"errors": {}}
+        await client.complete_status(data, [7, 8], float("inf"))
+        self.assertEqual(set(data["pump_status"]), {8})
+        self.assertEqual(data["errors"], {"status_7": "HTTP 500"})
+
+    async def test_pause_must_be_started_explicitly(self):
+        from unittest.mock import AsyncMock
+        device = AsyncMock(spec=controls.PumpAdapter)
+        pump = controls.Pump(7, "Test", 500, 300, False, 500)
+        device.read_pump.return_value = pump
+        ui = controls.PumpControls(device)
+        ui.prepare_pause(pump, 2000000000)
+        device.set_paused.assert_not_called()
+        await ui.start_pause(pump)
+        device.set_paused.assert_awaited_once_with(7, 2000000000)
+        with self.assertRaises(ValueError):
+            await ui.start_pause(pump)
+
+    async def test_no_dose_while_calibrating(self):
+        row = pumps.status({"pumps": [dict(name="Test", port=7, isCalibrating=True,
+                       pauseEndTime=0, isDosing=False, crashDetected=False)]})[7]
+        pump = pumps.pump_state(7, row, dict(name="Test", current=100, max=200),
+                                {"name": "Test"}, datetime.now(ZoneInfo("Europe/Berlin")))
+        with self.assertRaises(ValueError):
+            controls.check_volume(pump, 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

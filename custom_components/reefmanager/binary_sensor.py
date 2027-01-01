@@ -31,10 +31,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
             pump_ports.add(port)
             entities.append(FieldBinary(coordinator, f"pump_{port}_paused", f"{row['name']} Dosierpause",
                                         ("plans", port, "paused")))
-            for field, label, cls in (("running", "Pumpe läuft", BinarySensorDeviceClass.RUNNING),
-                                      ("crash", "Pumpenstörung", BinarySensorDeviceClass.PROBLEM)):
-                entities.append(FieldBinary(coordinator, f"pump_{port}_{field}", f"{row['name']} {label}",
-                                            ("overview", port, field), device_class=cls))
+            entities.append(FieldBinary(coordinator, f"pump_{port}_crash", f"{row['name']} Pumpenstörung",
+                                        ("overview", port, "crash"), device_class=BinarySensorDeviceClass.PROBLEM))
         if entities:
             async_add_entities(entities)
 
@@ -60,4 +58,6 @@ class Connectivity(ReefEntity, BinarySensorEntity):
     @property
     def extra_state_attributes(self):
         data = self.coordinator.data
-        return {"reefmanager_devices": dict(self.coordinator.device_ids), "api_errors": data["errors"], "kh_data_valid": data["kh_valid"], "all_endpoints_valid": not data["errors"] and all(data.get(k) is not None for k in ("ph", "containers", "temperature", "device", "network", "ui", "ph_history", "temperature_history"))}
+        return {"pump_status_ports": sorted((data.get("pump_status") or {}).keys()),
+                "pump_history_ports": sorted(data.get("doses", {}).keys()),
+                "reefmanager_devices": dict(self.coordinator.device_ids), "api_errors": data["errors"], "kh_data_valid": data["kh_valid"], "all_endpoints_valid": not data["errors"] and all(data.get(k) is not None for k in ("ph", "containers", "temperature", "device", "network", "ui", "ph_history", "temperature_history"))}

@@ -15,7 +15,10 @@ def setup_pumps(entry, add, *classes):
     @callback
     def discover():
         new = []
-        for port, pump in (coordinator.data.get("pumps") or {}).items():
+        from types import SimpleNamespace
+        pumps = coordinator.data.get("pumps") or {}
+        for port, row in (coordinator.data.get("overview") or {}).items():
+            pump = pumps.get(port) or SimpleNamespace(port=port, name=row["name"])
             if port not in added:
                 new.extend(cls(coordinator, pump) for cls in classes)
                 added.add(port)
@@ -27,7 +30,7 @@ def setup_pumps(entry, add, *classes):
 
 
 class PumpEntity(ReefEntity):
-    _attr_entity_registry_enabled_default = False
+    _attr_entity_registry_enabled_default = True
 
     def __init__(self, coordinator, pump):
         super().__init__(coordinator, f"pump_{pump.port}_{self.key}", f"{pump.name} {self.label}")

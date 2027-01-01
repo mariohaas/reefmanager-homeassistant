@@ -26,11 +26,11 @@ ENDPOINTS = (
 )
 SYSTEM = (("health", "/api/system/health", health), ("logs", "/api/logs", logs))
 PUMP_OVERVIEW = ("overview", "/api/pumps/overview", overview)
-PUMP_STATUS = ("pump_status", "/api/pump/status", status)
+PORT_STATUS = {port: (f"status_{port}", f"/api/pump/status?port={port}", status)
+               for port in range(256)}
 PUMP_HISTORY = {port: (f"doses_{port}", f"/api/pump/getHistory?port={port}", history)
                 for port in range(256)}
 DIAGNOSTICS = (
-    PUMP_STATUS,
     PUMP_OVERVIEW,
     ("device", "/api/name", parse_device),
     ("network", "/api/network/status", parse_network),
@@ -40,7 +40,7 @@ SLOW_HISTORY = (
     ("ph_history", "/api/ph/history.bin", lambda body: parse_history(body, "ph")),
     ("temperature_history", "/api/temperature/history.bin", lambda body: parse_history(body, "temperature")),
 )
-ALL_ENDPOINTS = tuple(PUMP_HISTORY.values()) + SYSTEM + ENDPOINTS + DIAGNOSTICS + SLOW_UI + SLOW_HISTORY
+ALL_ENDPOINTS = tuple(PORT_STATUS.values()) + tuple(PUMP_HISTORY.values()) + SYSTEM + ENDPOINTS + DIAGNOSTICS + SLOW_UI + SLOW_HISTORY
 
 
 def validate_host(host: str) -> str:
@@ -55,6 +55,7 @@ class ReefClient:
         self.session = session
         self.host = validate_host(host)
         self.blocked = {}
+        self._last_request = {}
 
     async def read_all(self, group=ENDPOINTS) -> dict:
         if any(endpoint not in ALL_ENDPOINTS for endpoint in group):
@@ -82,11 +83,41 @@ class ReefClient:
                     body = await response.read()
                     if len(body) > 262144:
                         raise ValueError("Response too large")
-                    result[key] = parser(body if binary else json.loads(body))
+                    payload = body if binary else json.loads(body)
+                    if key.startswith("doses_") and isinstance(payload, dict):
+                        if "port" in payload and payload["port"] != int(key[6:]):
+                            raise ValueError("Wrong history port")
+                    result[key] = parser(payload)
                     result["times"][key] = time.time()
             except (ClientError, asyncio.TimeoutError, ValueError, UnicodeError) as err:
                 result["errors"][key] = type(err).__name__
         return result
+
+    async def complete_status(self, data, ports, deadline):
+        """Read the status endpoint used by the pump detail page."""
+        if "pump_status" in self.blocked:
+            data["errors"]["pump_status"] = self.blocked["pump_status"]
+            data["pump_status"] = {}
+            return
+        rows = data.get("pump_status") or {}
+        missing = {p for p in ports if p not in rows or rows[p]["until"] is None or rows[p]["slots"] is None}
+        for port in sorted(missing, key=lambda p: self._last_request.get(p, 0)):
+            if time.monotonic() >= deadline:
+                data["errors"]["pump_status"] = "Zeitbudget erreicht"
+                break
+            self._last_request[port] = time.monotonic()
+            endpoint = PORT_STATUS[port]
+            result = await self.read_all((endpoint,))
+            key = endpoint[0]
+            row = (result.get(key) or {}).get(port)
+            if row:
+                rows[port] = row
+            else:
+                data["errors"][key] = result["errors"].get(key, "Port fehlt")
+                if key in self.blocked:
+                    self.blocked["pump_status"] = self.blocked[key]
+                    break
+        data["pump_status"] = rows
 
     async def _post(self, path, payload):
         if type(payload.get("port")) is not int or payload["port"] not in PUMP_HISTORY:

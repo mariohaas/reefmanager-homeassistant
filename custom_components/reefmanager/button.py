@@ -8,7 +8,7 @@ from .pump_entity import PumpEntity, setup_pumps
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    setup_pumps(entry, async_add_entities, DoseNow, Resume)
+    setup_pumps(entry, async_add_entities, DoseNow, StartPause, Resume)
 
 
 class DoseNow(PumpEntity, ButtonEntity):
@@ -24,9 +24,18 @@ class DoseNow(PumpEntity, ButtonEntity):
         await self.execute(self.controls.dose_now, self.port)
 
 
+class StartPause(PumpEntity, ButtonEntity):
+    key = "start_pause"
+    label = "Pause starten"
+    _attr_icon = "mdi:pause"
+
+    async def async_press(self):
+        await self.execute(self.controls.start_pause, self.pump)
+
+
 class Resume(PumpEntity, ButtonEntity):
     key = "resume"
-    label = "Dosierpause beenden"
+    label = "Pause beenden"
     _attr_icon = "mdi:play"
 
     @property

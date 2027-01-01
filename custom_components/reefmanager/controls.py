@@ -48,6 +48,7 @@ class PumpControls:
         self.adapter = adapter
         self.clock = clock
         self.pending = {}
+        self.pause_targets = {}
         self.lock = asyncio.Lock()
 
     def amount(self, port):
@@ -84,7 +85,27 @@ class PumpControls:
                 raise ValueError("Eingabe abgelaufen")
             await self.adapter.dose(port, ml)
 
+    def prepare_pause(self, pump, until):
+        self.pause_targets.pop(pump.port, None)
+        if type(until) is not int or not time() < until <= 4294967295:
+            raise ValueError("Bitte ein zukünftiges Pausenende wählen")
+        self.pause_targets[pump.port] = (pump.name, until)
+
+    def pause_target(self, pump):
+        target = self.pause_targets.get(pump.port)
+        if target and target[0] == pump.name and target[1] > time():
+            return target[1]
+        self.pause_targets.pop(pump.port, None)
+        return None
+
+    async def start_pause(self, pump):
+        until = self.pause_target(pump)
+        if not until:
+            raise ValueError("Zuerst Pausenende wählen")
+        await self.set_paused(pump, until)
+
     async def set_paused(self, pump, until):
+        self.pause_targets.pop(pump.port, None)
         self.pending.pop(pump.port, None)
         if self.lock.locked() or type(until) is not int or (until != 0 and not time() < until <= 4294967295):
             raise ValueError("Statusänderung nicht möglich")

@@ -16,8 +16,9 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from .api import ReefClient, ENDPOINTS, DIAGNOSTICS, SLOW_HISTORY, SLOW_UI
+from .api import ReefClient, ENDPOINTS, DIAGNOSTICS, SYSTEM, SLOW_HISTORY, SLOW_UI
 from .const import DOMAIN, CONF_KH_PORT, CONF_TEMP_PORT
+from .diagnostics_data import level_status
 from .journal import LevelJournal
 from .model import Ledger, day_start, select_temperature
 
@@ -84,7 +85,7 @@ class ReefCoordinator(DataUpdateCoordinator):
     async def _slow_data(self, data, started):
         # Cache only successful responses until the next due read. On a failed
         # read, remove cached data rather than presenting it as fresh.
-        for group, seconds in ((SLOW_HISTORY, 600), (SLOW_UI, 3600)):
+        for group, seconds in ((SYSTEM, 300), (SLOW_HISTORY, 600), (SLOW_UI, 3600)):
             ident = group[0][0]
             now_mono = time.monotonic()
             if now_mono >= self._due.get(ident, 0):
@@ -120,6 +121,8 @@ class ReefCoordinator(DataUpdateCoordinator):
                 self._dirty = True
             if containers is not None:
                 for port, item in containers.items():
+                    item["level_status"] = level_status(item)
+                    item["warning"] = item["level_status"] != "Bereit" if item["level_status"] else None
                     if self.known_ports.get(port) != item["name"]:
                         self.known_ports[port] = item["name"]
                         self._dirty = True
@@ -147,3 +150,30 @@ class ReefCoordinator(DataUpdateCoordinator):
             if self._dirty:
                 await self._save()
             return data
+
+    async def correct_level(self, port, expected, value):
+        from .model import number
+        if number(value) is None or not 0 <= value <= expected["max"]:
+            raise ValueError("Ungültiger Füllstand")
+        if self._stopping or self._lock.locked():
+            raise ValueError("Gerät beschäftigt")
+        async with self._lock:
+            actual = await self.client.container(port)
+            if any(actual[key] != expected[key] for key in ("name", "current", "max")):
+                raise ValueError("Kanisterdaten geändert, bitte erneut prüfen")
+            if actual["current"] == value:
+                return
+            # A correction or an ambiguous timeout must not be counted as KH loss.
+            self.levels.previous.pop(port, None)
+            if port == self.kh_port:
+                self.ledger.observe(time.time(), None)
+            updated = await self.client.set_remaining(port, value)
+            updated["level_status"] = level_status(updated)
+            updated["warning"] = updated["level_status"] != "Bereit" if updated["level_status"] else None
+            self.data["containers"][port] = updated
+            self.levels.previous[port] = time.time(), updated["current"], updated["max"]
+            if port == self.kh_port:
+                self.ledger.observe(time.time(), updated)
+                for key in ("today", "rolling"):
+                    self.data[key] = dict(self.data[key], value=None, complete=False)
+            self.async_update_listeners()

@@ -9,7 +9,7 @@ from homeassistant.const import PERCENTAGE, UnitOfTemperature, UnitOfVolume
 from homeassistant.core import callback
 
 from .entity import ReefEntity
-from .extra_entities import container_fields, extra_sensors
+from .extra_entities import container_fields, extra_sensors, FieldSensor
 
 def iso(ts):
     return datetime.fromtimestamp(ts, timezone.utc).isoformat() if ts is not None else None
@@ -18,6 +18,7 @@ def iso(ts):
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = entry.runtime_data
     added = set()
+    pump_ports = set()
 
     @callback
     def add_new_ports():
@@ -29,10 +30,25 @@ async def async_setup_entry(hass, entry, async_add_entities):
                 entities.append(LevelChangeSensor(coordinator, port, label))
                 entities.extend(container_fields(coordinator, port, label))
                 added.add(port)
+                entities.append(FieldSensor(coordinator, f"container_{port}_status", f"{name} Füllstandsstatus",
+                                            ("containers", port, "level_status")))
+        for port, row in (coordinator.data.get("overview") or {}).items():
+            if port in pump_ports:
+                continue
+            pump_ports.add(port)
+            entities.append(PumpLog(coordinator, port, row["name"]))
+            entities.append(FieldSensor(coordinator, f"pump_{port}_points", f"{row['name']} aktive Zeitpunkte",
+                                        ("overview", port, "points"), measurement=True))
         if entities:
             async_add_entities(entities)
 
     entities = [
+        FieldSensor(coordinator, "reset_reason", "Neustartursache", ("health", "reason"),
+                    attributes=lambda d: {"code": (d.get("health") or {}).get("code")}),
+        FieldSensor(coordinator, "system_uptime", "Gerätelaufzeit", ("health", "uptime"),
+                    unit="s", device_class=SensorDeviceClass.DURATION, measurement=True),
+        FieldSensor(coordinator, "log_events", "Gefilterte Protokolleinträge", ("logs", "count"),
+                    attributes=lambda d: {"entries": (d.get("logs") or {}).get("entries", [])}),
         ValueSensor(coordinator, "ph", "pH"),
         ValueSensor(coordinator, "temperatur", "Temperatur"),
     ]
@@ -192,3 +208,29 @@ class LevelChangeSensor(ReefEntity, SensorEntity):
                 for start, end, delta in reversed(rows)
             ],
         }
+
+
+class PumpLog(ReefEntity, SensorEntity):
+    _attr_icon = "mdi:clipboard-text-clock-outline"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _unrecorded_attributes = frozenset({"entries"})
+
+    def __init__(self, coordinator, port, name):
+        super().__init__(coordinator, f"pump_{port}_skipped", f"{name} wegen Pause übersprungen (Gerätelog)")
+        self.port = port
+
+    @property
+    def available(self):
+        return super().available and self.coordinator.data.get("logs") is not None
+
+    @property
+    def stats(self):
+        return (self.coordinator.data.get("logs") or {}).get("pumps", {}).get(self.port, {})
+
+    @property
+    def native_value(self):
+        return self.stats.get("paused_count", 0) if self.available else None
+
+    @property
+    def extra_state_attributes(self):
+        return {"port": self.port, "entries": self.stats.get("entries", [])}

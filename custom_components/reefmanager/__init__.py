@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Required Notice: Copyright 2026 mariohaas (https://github.com/mariohaas/reefmanager-homeassistant)
 # https://polyformproject.org/licenses/noncommercial/1.0.0
-"""ReefManager: purely local and read-only."""
+"""ReefManager: local monitoring and optional controls."""
 import logging
 
 from homeassistant.const import Platform
 
 from .coordinator import ReefCoordinator
 
-PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
+PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.NUMBER, Platform.UPDATE]
 
 
 async def async_setup(hass, config):

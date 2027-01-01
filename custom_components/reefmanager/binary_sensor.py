@@ -7,13 +7,14 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.core import callback
 
 from .entity import ReefEntity
-from .extra_entities import container_binary, extra_binaries
+from .extra_entities import container_binary, extra_binaries, FieldBinary
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = entry.runtime_data
     async_add_entities([Connectivity(coordinator), *extra_binaries(coordinator)])
     added = set()
+    pump_ports = set()
 
     @callback
     def add_new_ports():
@@ -22,6 +23,16 @@ async def async_setup_entry(hass, entry, async_add_entities):
             if port not in added:
                 entities.append(container_binary(coordinator, port, name))
                 added.add(port)
+                entities.append(FieldBinary(coordinator, f"container_{port}_warning", f"{name} Füllstandswarnung",
+                                            ("containers", port, "warning"), device_class=BinarySensorDeviceClass.PROBLEM))
+        for port, row in (coordinator.data.get("overview") or {}).items():
+            if port in pump_ports:
+                continue
+            pump_ports.add(port)
+            for field, label, cls in (("running", "Pumpe läuft", BinarySensorDeviceClass.RUNNING),
+                                      ("crash", "Pumpenstörung", BinarySensorDeviceClass.PROBLEM)):
+                entities.append(FieldBinary(coordinator, f"pump_{port}_{field}", f"{row['name']} {label}",
+                                            ("overview", port, field), device_class=cls))
         if entities:
             async_add_entities(entities)
 

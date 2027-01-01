@@ -2,13 +2,13 @@
 
 [![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue)](LICENSE)
 
-Inoffizielle, lokale und ausschließlich lesende Home-Assistant-Integration für ReefManager-Meerwasseraquarien. Mit optionaler Dashboard-Karte für pH, Temperatur und alle Dosierkanister.
+Inoffizielle, standardmäßig lokal lesende Home-Assistant-Integration für ReefManager-Meerwasseraquarien. Mit optionaler Dashboard-Karte für pH, Temperatur und alle Dosierkanister.
 
 > **Beta (0.4.0-beta.3):** Die API und der private Vorläufer wurden mit ReefManager-Firmware `4.3.8s_BLE` und Home Assistant `2026.12.4` erprobt. Die verallgemeinerte öffentliche Fassung ist offline getestet, aber noch nicht an weiteren Geräten oder in einer separaten Home-Assistant-Testinstanz praktisch geprüft. Andere Firmwareversionen sind nicht bestätigt.
 
 ## Funktionen
 
-- Lokale Abfragen im Minutentakt, kein Cloud-Dienst, kein zusätzlicher Account.
+- Lokale Abfragen im Minutentakt, optionale externe Versionsprüfung, kein zusätzlicher Account.
 - Alle von der API gelieferten Verbrauchsbehälter automatisch als Sensoren: Füllstand (%), Restmenge (mL), Kapazität (mL), geplante Tagesdosierung (mL/d), Restlaufzeit (d), Alarmkonfiguration.
 - pH-Messwert, Sondenspannung, ADC-Rohwert, Stabilität.
 - Wassertemperatur einer ausgewählten Temperaturregelung inkl. Sollwert, Heizung, Lüfter und Alarmstatus, soweit vom Gerät bereitgestellt.
@@ -23,7 +23,14 @@ Der Sensor „letzte Füllstandsänderung“ je Port zeigt den Abfragezeitpunkt 
 
 Mehrere Vorgänge im selben Intervall erscheinen nur als Nettoänderung. Auch manuelle Korrekturen können darin enthalten sein. Das Protokoll belegt weder Pumpenlauf noch Erfolg, Fehler oder genaue Dosierzeit. Nach einem Ausfall, bei geänderter Kapazität oder über 150 Sekunden Abstand beginnt die Beobachtung mit einem neuen Ausgangswert.
 
-**Keine Steuerung:** Die Integration ändert weder Dosierprogramme noch Sollwerte, Gerätekonfiguration oder Firmware. Es gibt keine Schalter, Schreibbefehle oder Dosieraktionen.
+### Geräteaktionen und Diagnose im Entwicklungsbranch
+
+- Aktiviere bei Bedarf je Kanister die deaktivierte Zahlenentität „Füllstand korrigieren“. Die Eingabe ist die absolute Restmenge in mL. Sie wird direkt nach Prüfung des bisherigen Werts mit `set_level` geschrieben und zurückgelesen. Eine Korrektur startet keine Pumpe. Bei KH entsteht eine Erfassungslücke, damit die Korrektur nicht als Verbrauch erscheint.
+- Der Füllstandsstatus entspricht der Geräteoberfläche. Leer bis 0,1 mL, kritisch bei aktivierter und erreichter Alarmgrenze, niedrig bis 20 %. Eine Füllstandswarnung fasst diese Zustände zusammen.
+- „Pumpe läuft“ ist eine Momentaufnahme. Kurze Läufe können zwischen Abfragen liegen. Die Anzahl aktiver Zeitpunkte bleibt auch bei pausierten Programmen positiv. „Pumpenstörung“ zeigt das Gerätefeld `crashDetected`.
+- „Gefilterte Protokolleinträge“ zählt erkannte Hinweise im aktuellen Gerätespeicher. Das Attribut `entries` enthält maximal 50 Hinweise mit Gerätezeit, Typ und gegebenenfalls Port. Pro Pumpe zeigt ein Sensor die Zahl der wegen Pause übersprungenen Termine und bis zu 25 Einträge. Logrotation kann die Zähler reduzieren. Fehlerstichwörter sind Hinweise, keine bestätigten Dosierfehler. Rohtexte werden verworfen.
+- „Firmware (Herstellerabfrage)“ ist standardmäßig deaktiviert. Aktivierung ruft alle zwölf Stunden das öffentliche Verzeichnis auf reefmanager.eu auf. Die Prüfung vergleicht nur stabile Versionen der Reihe `s_BLE`. Keine Firmwareinstallation.
+- Die Pumpensteuerung ist noch nicht freigeschaltet. Die neuen Funktionen wurden offline geprüft.
 
 ## Installation
 
@@ -118,6 +125,9 @@ Nur diese HTTP-GET-Endpunkte werden abgefragt:
 | `/api/temperature/status` | 60 s |
 | `/api/name` | 60 s |
 | `/api/network/status` | 60 s |
+| `/api/pumps/overview` | 60 s |
+| `/api/system/health`, `/api/logs` | 5 min |
+| `/api/containers/action` | nur manuelle Füllstandskorrektur |
 | `/api/ph/history.bin` | 10 min |
 | `/api/temperature/history.bin` | 10 min |
 | `/api/ui/config` | 60 min |
@@ -146,4 +156,4 @@ Hinweis: Das [Community-Projekt reefmanager-diy-card](https://github.com/Meister
 
 ## English summary
 
-Unofficial, read-only local ReefManager integration for Home Assistant. Automatically discovers dosing containers and exposes water parameters, device history, and diagnostics. Configure your own private IPv4 address, optional KH container, and temperature control through the HA UI. KH consumption is inferred from decreases in the reported container level, not verified pump operation. Supports no write operations. The optional dashboard card displays device history, container rings and remaining volume. Public beta tested offline; other firmware and the public build in a live HA instance still need validation. German entity labels and card UI for now; setup flow is available in English and German. Noncommercial use under the license above.
+Unofficial, local ReefManager integration for Home Assistant. Automatically discovers dosing containers and exposes water parameters, device history, and diagnostics. Configure your own private IPv4 address, optional KH container, and temperature control through the HA UI. KH consumption is inferred from decreases in the reported container level, not verified pump operation. Container corrections and external firmware checks are disabled by default. The optional dashboard card displays device history, container rings and remaining volume. Public beta tested offline; other firmware and the public build in a live HA instance still need validation. German entity labels and card UI for now; setup flow is available in English and German. Noncommercial use under the license above.

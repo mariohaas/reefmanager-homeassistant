@@ -7,11 +7,29 @@ from homeassistant.const import UnitOfVolume
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later
 
+from homeassistant.core import callback
+
+from .entity import ReefEntity
 from .pump_entity import PumpEntity, setup_pumps
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    setup_pumps(entry, async_add_entities, ManualAmount, Remaining)
+    setup_pumps(entry, async_add_entities, ManualAmount)
+    coordinator = entry.runtime_data
+    added = set()
+
+    @callback
+    def add_ports():
+        new = []
+        for port, name in coordinator.known_ports.items():
+            if port not in added:
+                new.append(Remaining(coordinator, port, name))
+                added.add(port)
+        if new:
+            async_add_entities(new)
+
+    add_ports()
+    entry.async_on_unload(coordinator.async_add_listener(add_ports))
 
 
 class VolumeInput(PumpEntity, NumberEntity):
@@ -65,17 +83,39 @@ class ManualAmount(VolumeInput):
             self.coordinator.async_update_listeners()
 
 
-class Remaining(VolumeInput):
-    key = "remaining_ml"
-    label = "Füllstand korrigieren"
+class Remaining(ReefEntity, NumberEntity):
+    _attr_mode = NumberMode.BOX
+    _attr_native_unit_of_measurement = UnitOfVolume.MILLILITERS
+    _attr_native_min_value = 0
+    _attr_native_step = 0.1
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator, port, name):
+        super().__init__(coordinator, f"container_{port}_correct", f"{name} Füllstand korrigieren")
+        self.port = port
+        self.original_name = name
+
+    @property
+    def item(self):
+        return (self.coordinator.data.get("containers") or {}).get(self.port) or {}
+
+    @property
+    def available(self):
+        return (super().available and self.item.get("name") == self.original_name
+                and self.native_value is not None)
 
     @property
     def native_max_value(self):
-        return self.pump.capacity if self.pump else 0
+        return self.item.get("max") or 0
 
     @property
     def native_value(self):
-        return self.pump.remaining if self.pump else None
+        return self.item.get("current")
 
     async def async_set_native_value(self, value):
-        await self.execute(self.controls.correct, self.pump, value)
+        if not self.available:
+            raise HomeAssistantError("Kanister nicht verfügbar")
+        try:
+            await self.coordinator.correct_level(self.port, self.item, value)
+        except (ValueError, RuntimeError) as err:
+            raise HomeAssistantError(str(err)) from err

@@ -317,5 +317,83 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.device.dose.assert_not_called()
 
 
+diag = importlib.import_module("reefmanager.diagnostics_data")
+
+
+class DiagnosticTests(unittest.TestCase):
+    def test_log_minimization(self):
+        data = diag.logs(b"01.01.2027 09:29:59 - Pumpe 'X' (GPIO 7): Scheduled dose skipped (Paused).\n"
+                         b"01.01.2027 09:30:00 - WiFi: Verbindung getrennt, secret\n"
+                         b"01.01.2027 09:30:01 - System: error secret")
+        self.assertEqual(data["count"], 3)
+        self.assertNotIn("secret", str(data))
+        self.assertEqual(data["entries"][-1], {"port": 7, "device_time": "2027-01-01T09:29:59", "type": "pausiert"})
+        with self.assertRaises(ValueError):
+            diag.logs(b"<html>not a log</html>")
+
+    def test_health(self):
+        row = diag.health({"reset_reason_text": "Power on", "reset_reason_code": 1,
+                           "uptime_seconds": 200, "mac_address": "secret"})
+        self.assertEqual(row["uptime"], 200)
+        self.assertNotIn("secret", str(row))
+
+    def test_running_is_not_schedule(self):
+        rows = diag.overview({"pumps": [{"port": 5, "activeTimePointsCount": 2, "isRunning": False}]})
+        self.assertFalse(rows[5]["running"])
+        self.assertIsNone(rows[5]["crash"])
+        self.assertEqual(rows[5]["points"], 2)
+        with self.assertRaises(ValueError):
+            diag.overview({"pumps": [{"port": 0}, {"port": 0}]})
+
+    def test_level_warning(self):
+        item = dict(vessel(100), alarm_en=True, alarm_th=100)
+        self.assertEqual(diag.level_status(item), "Kritisch")
+        item["alarm_en"] = False
+        self.assertEqual(diag.level_status(item), "Niedrig")
+        item["current"] = 0
+        self.assertEqual(diag.level_status(item), "Leer")
+        item["current"] = None
+        self.assertIsNone(diag.level_status(item))
+
+    def test_stable_channel_only(self):
+        listing = ' '.join(f'<a href="firmware_{v}.bin">' for v in (
+            "4_3_9s_BLE", "4_3_10s_BLE", "4_4_0DEV_BLE", "4_5_0s_BLE_LOG"))
+        self.assertEqual(diag.latest_firmware("4.3.8s_BLE", listing), "4.3.10s_BLE")
+        self.assertIsNone(diag.latest_firmware("4.3.8DEV_BLE", listing))
+        self.assertIsNone(diag.latest_firmware("4.3.8s_BLE", ""))
+
+
+class WriteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_level_post_and_readback(self):
+        class Session:
+            def post(self, url, **kwargs):
+                self.sent = url, kwargs
+                return FakeResponse(200, {})
+            def get(self, url, **kwargs):
+                return FakeResponse(200, {"containers": [dict(vessel(30), port=3)]})
+        session = Session()
+        client = api.ReefClient(session, "192.168.1.1")
+        await client.set_remaining(3, 30)
+        url, args = session.sent
+        self.assertTrue(url.endswith("/api/containers/action"))
+        self.assertEqual(args["json"], {"action": "set_level", "volume": 30, "port": 3})
+        self.assertFalse(args["allow_redirects"])
+        with self.assertRaises(ValueError):
+            await client.set_remaining(3, 32)
+
+    async def test_write_denied(self):
+        class Session:
+            calls = 0
+            def post(self, url, **kwargs):
+                self.calls += 1
+                return FakeResponse(403, {})
+        session = Session()
+        client = api.ReefClient(session, "192.168.1.1")
+        for _ in range(2):
+            with self.assertRaises(ValueError):
+                await client.set_remaining(3, 30)
+        self.assertEqual(session.calls, 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

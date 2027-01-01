@@ -260,18 +260,18 @@
       this._drawAll();
     }
     _metric(kind,state,history,now) {
-      const ph=kind==="ph", title=ph?"pH":"Wassertemperatur", unit=ph?"pH":"°C";
+      const ph=kind==="ph", title=ph?"pH":"Wassertemperatur", unit=ph?"":"°C";
       const color=ph?"#459cc8":"#d78a42";
       const metric=node("button","metric");
       metric.type="button"; metric.disabled=!state;
       if (state) metric.dataset.entityId=state.entity_id;
       metric.style.setProperty("--accent",color);
       metric.addEventListener("click",()=>this._moreInfo(state));
-      const v=val(state), a=attr(state), suffix=v===null?"nicht verfügbar":fmt(v,ph?3:2)+" "+unit;
+      const v=val(state), a=attr(state), suffix=v===null?"nicht verfügbar":fmt(v,ph?3:2)+(unit?" "+unit:"");
       metric.setAttribute("aria-label",title+" "+suffix+" – Details öffnen");
       metric.append(node("div","metric-label",title));
       const value=node("div","value-line"); value.append(node("span","metric-value",fmt(v,ph?3:2)));
-      if (v!==null) value.append(node("span","unit",unit));
+      if (v!==null && unit) value.append(node("span","unit",unit));
       metric.append(value);
       let detail=v===null?"Nicht verfügbar":"";
       let detailClass="";
@@ -290,7 +290,7 @@
         const canvas=node("canvas");
         canvas.setAttribute("aria-hidden","true");
         chart.append(canvas);
-        canvas.title=fmt(Math.min(...visible.map(p=>p[1])),2)+" – "+fmt(Math.max(...visible.map(p=>p[1])),2)+" "+unit;
+        canvas.title=fmt(Math.min(...visible.map(p=>p[1])),2)+" – "+fmt(Math.max(...visible.map(p=>p[1])),2)+(unit?" "+unit:"");
         this._charts.push({canvas,points:visible,color,start:now-seconds,end:now});
       }
       metric.append(node("div","chart-label", "Verlauf "+(this._config.history_hours===168?"7 Tage":fmt(this._config.history_hours,0)+" h")),chart);

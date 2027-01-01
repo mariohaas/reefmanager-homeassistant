@@ -26,6 +26,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
             if port not in added:
                 label = name
                 entities.append(ContainerSensor(coordinator, port, label))
+                entities.append(LevelChangeSensor(coordinator, port, label))
                 entities.extend(container_fields(coordinator, port, label))
                 added.add(port)
         if entities:
@@ -157,3 +158,37 @@ class ValueSensor(ReefEntity, SensorEntity):
             item = (data["containers"] or {}).get(self.coordinator.kh_port)
             return {"port": self.coordinator.kh_port, "max_ml": item["max"], "configured_daily_ml": item["daily_dose"]} if item else {"port": self.coordinator.kh_port}
         return {}
+
+
+class LevelChangeSensor(ReefEntity, SensorEntity):
+    """Timestamp of the last observed change, never a pump confirmation."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:history"
+    _unrecorded_attributes = frozenset({"changes"})
+
+    def __init__(self, coordinator, port, name):
+        super().__init__(coordinator, f"container_{port}_level_change", f"{name} letzte Füllstandsänderung")
+        self.port = port
+
+    @property
+    def available(self):
+        item = (self.coordinator.data.get("containers") or {}).get(self.port)
+        return super().available and item is not None and item["current"] is not None
+
+    @property
+    def native_value(self):
+        rows = self.coordinator.levels.history.get(self.port)
+        return datetime.fromtimestamp(rows[-1][1], timezone.utc) if rows else None
+
+    @property
+    def extra_state_attributes(self):
+        rows = self.coordinator.levels.history.get(self.port, [])
+        return {
+            "port": self.port,
+            "delta_ml": rows[-1][2] if rows else None,
+            "changes": [
+                {"from": iso(start), "observed_at": iso(end), "delta_ml": delta}
+                for start, end, delta in reversed(rows)
+            ],
+        }

@@ -18,6 +18,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import ReefClient, ENDPOINTS, DIAGNOSTICS, SLOW_HISTORY, SLOW_UI
 from .const import DOMAIN, CONF_KH_PORT, CONF_TEMP_PORT
+from .journal import LevelJournal
 from .model import Ledger, day_start, select_temperature
 
 _LOGGER = logging.getLogger(__name__)
@@ -34,6 +35,7 @@ class ReefCoordinator(DataUpdateCoordinator):
         self.client = ReefClient(async_get_clientsession(hass), self.host)
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self.ledger = Ledger()
+        self.levels = LevelJournal()
         self.known_ports: dict[int, str] = {}
         self._dirty = False
         self._lock = asyncio.Lock()
@@ -51,6 +53,7 @@ class ReefCoordinator(DataUpdateCoordinator):
                     self.ledger = Ledger(saved["ledger"])
                 except (KeyError, TypeError, ValueError):
                     _LOGGER.warning("Invalid stored consumption ledger; starting new accounting")
+            self.levels = LevelJournal(saved.get("level_history"))
             self.known_ports = {int(k): str(v) for k, v in saved.get("ports", {}).items()}
 
     def start_polling(self):
@@ -72,6 +75,7 @@ class ReefCoordinator(DataUpdateCoordinator):
     async def _save(self):
         await self.store.async_save({
             "ledger": self.ledger.dump(),
+            "level_history": self.levels.dump(),
             "ports": {str(k): v for k, v in self.known_ports.items()},
             "ledger_port": self.kh_port,
         })
@@ -111,6 +115,9 @@ class ReefCoordinator(DataUpdateCoordinator):
             now = time.time()
             data["temperature"] = select_temperature(data["temperature"], self.temperature_port)
             containers = data["containers"]
+            sample_at = data["times"].get("containers", now)
+            if self.levels.observe(sample_at, containers, self.known_ports):
+                self._dirty = True
             if containers is not None:
                 for port, item in containers.items():
                     if self.known_ports.get(port) != item["name"]:
@@ -119,7 +126,6 @@ class ReefCoordinator(DataUpdateCoordinator):
             kh = containers.get(self.kh_port) if containers is not None else None
             # The user selects the KH port at setup. Do not count changes
             # when the vessel's name changes (possible port reassignment).
-            sample_at = data["times"].get("containers", now)
             if kh is not None and getattr(self, "_last_kh_name", kh["name"]) != kh["name"]:
                 self.ledger.observe(sample_at, None)
             if kh is not None:

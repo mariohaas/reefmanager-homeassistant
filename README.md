@@ -4,7 +4,7 @@
 
 Inoffizielle, lokale und ausschließlich lesende Home-Assistant-Integration für ReefManager-Meerwasseraquarien. Mit optionaler Dashboard-Karte für pH, Temperatur und alle Dosierkanister.
 
-> **Beta (0.4.0-beta.2):** Die API und der private Vorläufer wurden mit ReefManager-Firmware `4.3.8s_BLE` und Home Assistant `2026.12.4` erprobt. Die verallgemeinerte öffentliche Fassung ist offline getestet, aber noch nicht an weiteren Geräten oder in einer separaten Home-Assistant-Testinstanz praktisch geprüft. Andere Firmwareversionen sind nicht bestätigt.
+> **Beta (0.4.0-beta.3):** Die API und der private Vorläufer wurden mit ReefManager-Firmware `4.3.8s_BLE` und Home Assistant `2026.12.4` erprobt. Die verallgemeinerte öffentliche Fassung ist offline getestet, aber noch nicht an weiteren Geräten oder in einer separaten Home-Assistant-Testinstanz praktisch geprüft. Andere Firmwareversionen sind nicht bestätigt.
 
 ## Funktionen
 
@@ -16,6 +16,12 @@ Inoffizielle, lokale und ausschließlich lesende Home-Assistant-Integration für
 - Optionaler, aus dem ausgewählten KH-Kanister abgeleiteter Verbrauch: seit Installation, heute, rollierende 24 Stunden.
 - Geräte- und Netzwerkstatus, WLAN-Signalstärke, Firmware, ausgewählte UI-Diagnosefelder.
 - Alle Entitäten unter einem Home-Assistant-Gerät. Einzelne Entitäten können in HA deaktiviert werden.
+
+### Füllstandsprotokoll
+
+Der Sensor „letzte Füllstandsänderung“ je Port zeigt den Abfragezeitpunkt der letzten beobachteten Änderung. Das Attribut `changes` enthält bis zu 25 Änderungen, neueste zuerst. `from` und `observed_at` begrenzen das Beobachtungsintervall in UTC. Ein negatives `delta_ml` bedeutet eine Abnahme, ein positives eine Zunahme. Nach einem Neustart bleibt das Protokoll erhalten. Bei einer Umbenennung startet es neu.
+
+Mehrere Vorgänge im selben Intervall erscheinen nur als Nettoänderung. Auch manuelle Korrekturen können darin enthalten sein. Das Protokoll belegt weder Pumpenlauf noch Erfolg, Fehler oder genaue Dosierzeit. Nach einem Ausfall, bei geänderter Kapazität oder über 150 Sekunden Abstand beginnt die Beobachtung mit einem neuen Ausgangswert.
 
 **Keine Steuerung:** Die Integration ändert weder Dosierprogramme noch Sollwerte, Gerätekonfiguration oder Firmware. Es gibt keine Schalter, Schreibbefehle oder Dosieraktionen.
 

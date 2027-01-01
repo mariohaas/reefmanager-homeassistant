@@ -193,5 +193,111 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(result["ph"]["ph"], 7.8)
 
 
+journal = importlib.import_module("reefmanager.journal")
+controls = importlib.import_module("reefmanager.controls")
+
+
+class JournalTests(unittest.TestCase):
+    def setUp(self):
+        self.log = journal.LevelJournal()
+        self.names = {0: "KH", 1: "Ca"}
+
+    def sample(self, ts, kh, ca=7, capacity=500):
+        self.log.observe(ts, {0: dict(vessel(kh, capacity), name="KH"),
+                              1: dict(vessel(ca), name="Ca")}, self.names)
+
+    def test_signed_changes_and_duplicate(self):
+        self.sample(100, 8)
+        self.sample(160, 6, 9)
+        self.sample(160, 1, 9)
+        self.sample(220, 6, 9)
+        self.assertEqual(self.log.history, {0: [[100, 160, -2]], 1: [[100, 160, 2]]})
+
+    def test_gaps_and_capacity(self):
+        self.sample(100, 8)
+        self.sample(400, 6)
+        self.sample(460, None)
+        self.sample(520, 3)
+        self.sample(580, 2, capacity=200)
+        self.log.observe(640, None, self.names)
+        self.sample(700, 1)
+        self.assertFalse(self.log.history)
+
+    def test_limit_restart_and_rename(self):
+        for i in range(40):
+            self.sample(100+i*60, 100-i)
+        self.log = journal.LevelJournal(json.loads(json.dumps(self.log.dump())))
+        self.sample(2500, 7)
+        self.assertEqual(len(self.log.history[0]), 25)
+        self.assertEqual(self.log.history[0][-1], [2380, 2440, -1])
+        self.log.observe(2560, {0: dict(vessel(6), name="Mg")}, self.names)
+        self.assertFalse(self.log.history)
+
+
+class ControlTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from unittest.mock import AsyncMock
+        self.device = AsyncMock(spec=controls.PumpAdapter)
+        self.pump = controls.Pump(0, "KH", 500, 12, False, 5)
+        self.device.read_pump.return_value = self.pump
+        self.now = 0
+        self.ui = controls.PumpControls(self.device, lambda: self.now)
+
+    async def test_one_shot(self):
+        self.ui.prepare(self.pump, 2.5)
+        self.device.dose.assert_not_called()
+        await self.ui.dose_now(0)
+        with self.assertRaises(ValueError):
+            await self.ui.dose_now(0)
+        self.device.dose.assert_awaited_once_with(0, 2.5)
+
+    async def test_invalid_and_expired(self):
+        for ml in (0, -1, True, 6, float("nan"), float("inf"), "2"):
+            with self.assertRaises(ValueError):
+                self.ui.prepare(self.pump, ml)
+        self.ui.prepare(self.pump, 1)
+        self.now = 60
+        with self.assertRaises(ValueError):
+            await self.ui.dose_now(0)
+        self.device.dose.assert_not_called()
+
+    async def test_stale_and_paused(self):
+        from dataclasses import replace
+        self.ui.prepare(self.pump, 1)
+        self.device.read_pump.return_value = replace(self.pump, name="Mg")
+        with self.assertRaises(ValueError):
+            await self.ui.dose_now(0)
+        for pump in (replace(self.pump, paused=True), replace(self.pump, remaining=0.5)):
+            with self.assertRaises(ValueError):
+                self.ui.prepare(pump, 1)
+        self.device.dose.assert_not_called()
+
+    async def test_timeout_no_replay(self):
+        self.ui.prepare(self.pump, 1)
+        self.device.dose.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            await self.ui.dose_now(0)
+        with self.assertRaises(ValueError):
+            await self.ui.dose_now(0)
+        self.device.dose.assert_awaited_once()
+
+    async def test_pause_resume_and_correction(self):
+        from dataclasses import replace
+        self.ui.prepare(self.pump, 1)
+        await self.ui.set_paused(self.pump, True)
+        self.device.set_paused.assert_awaited_once_with(0, True)
+        with self.assertRaises(ValueError):
+            await self.ui.dose_now(0)
+        paused = replace(self.pump, paused=True)
+        self.device.read_pump.return_value = paused
+        await self.ui.set_paused(paused, False)
+        self.device.set_paused.assert_awaited_with(0, False)
+        with self.assertRaises(ValueError):
+            await self.ui.correct(paused, 501)
+        await self.ui.correct(paused, 0)
+        self.device.set_remaining.assert_awaited_once_with(0, 0)
+        self.device.dose.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
